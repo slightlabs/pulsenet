@@ -23,7 +23,8 @@ else
 endif
 STD_FLAG += -Zc:__cplusplus
 
-WARN_FLAGS := -nologo -EHsc -utf-8 -permissive- -W4
+# The CRT and Winsock "deprecations" flag portable POSIX names; Pulse checks lengths itself.
+WARN_FLAGS := -nologo -EHsc -utf-8 -permissive- -W4 -D_CRT_SECURE_NO_WARNINGS -D_WINSOCK_DEPRECATED_NO_WARNINGS
 ifeq ($(WERROR),1)
   WARN_FLAGS += -WX
 endif

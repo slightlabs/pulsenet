@@ -1,3 +1,9 @@
+// macOS hides the RFC 3542 IPv6 packet-info names (IPV6_RECVPKTINFO) unless
+// asked, and the request must precede every system header.
+#if defined(__APPLE__) && !defined(__APPLE_USE_RFC_3542)
+#  define __APPLE_USE_RFC_3542 1
+#endif
+
 #include "pulsenet/udp_socket.h"
 #include "pulsenet/error.h"
 #include "pulsenet/io_watcher.h"
@@ -62,6 +68,9 @@ struct UdpSocket::Impl : detail::LoopResource {
     std::deque<Outgoing> queue;
     std::size_t queuedBytes;
     detail::AliveFlag alive;
+#if defined(PULSE_PLATFORM_WINDOWS)
+    LPFN_WSARECVMSG recvMsg = nullptr; // set when receiveDestination is on
+#endif
 
     // Receive batch, allocated on first read.
     std::vector<char> data;
@@ -174,7 +183,14 @@ std::error_code UdpSocket::Impl::applyOptions() {
     }
     if (options.receiveDestination) {
 #if defined(PULSE_PLATFORM_WINDOWS)
-        return make_error_code(error::not_supported); // needs WSARecvMsg: not wired up yet
+        // Read through WSARecvMsg, which reports IP_PKTINFO / IPV6_PKTINFO.
+        ec = v4 ? detail::setOption(fd, IPPROTO_IP, IP_PKTINFO, 1) : detail::setOption(fd, IPPROTO_IPV6, IPV6_PKTINFO, 1);
+        if (ec) return ec;
+        GUID guid = WSAID_WSARECVMSG;
+        DWORD bytes = 0;
+        if (::WSAIoctl(static_cast<SOCKET>(fd), SIO_GET_EXTENSION_FUNCTION_POINTER, &guid, sizeof guid, &recvMsg,
+                       sizeof recvMsg, &bytes, nullptr, nullptr) != 0)
+            return detail::lastSocketError();
 #else
         if (v4) {
 #  if defined(IP_PKTINFO)
@@ -345,11 +361,45 @@ void UdpSocket::Impl::handleRead() {
 #else
         // Windows: one datagram per call; truncation is WSAEMSGSIZE.
         (void)batch;
-        int addrLen = sizeof(sockaddr_storage);
-        const int n = ::recvfrom(static_cast<SOCKET>(fd), &data[0], static_cast<int>(options.maxDatagramSize), 0,
-                                 reinterpret_cast<sockaddr*>(&addrs[0]), &addrLen);
         bool truncated = false;
+        bool hasDestination = false;
+        IpAddress destination;
         std::size_t len = 0;
+        int n;
+        if (recvMsg != nullptr) {
+            WSABUF buf;
+            buf.buf = &data[0];
+            buf.len = static_cast<ULONG>(options.maxDatagramSize);
+            WSAMSG msg;
+            std::memset(&msg, 0, sizeof msg);
+            msg.name = reinterpret_cast<sockaddr*>(&addrs[0]);
+            msg.namelen = sizeof(sockaddr_storage);
+            msg.lpBuffers = &buf;
+            msg.dwBufferCount = 1;
+            msg.Control.buf = &control[0];
+            msg.Control.len = static_cast<ULONG>(kControlSize);
+            DWORD got = 0;
+            n = recvMsg(static_cast<SOCKET>(fd), &msg, &got, nullptr, nullptr) == 0 ? static_cast<int>(got) : -1;
+            if (n >= 0 && (msg.dwFlags & MSG_TRUNC)) truncated = true;
+            for (WSACMSGHDR* c = WSA_CMSG_FIRSTHDR(&msg); c != nullptr && n >= 0; c = WSA_CMSG_NXTHDR(&msg, c)) {
+                if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO) {
+                    IN_PKTINFO info;
+                    std::memcpy(&info, WSA_CMSG_DATA(c), sizeof info);
+                    destination = IpAddress::fromV4Bytes(reinterpret_cast<const unsigned char*>(&info.ipi_addr));
+                    hasDestination = true;
+                } else if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO) {
+                    IN6_PKTINFO info;
+                    std::memcpy(&info, WSA_CMSG_DATA(c), sizeof info);
+                    destination = IpAddress::fromV6Bytes(reinterpret_cast<const unsigned char*>(&info.ipi6_addr),
+                                                         static_cast<std::uint32_t>(info.ipi6_ifindex));
+                    hasDestination = true;
+                }
+            }
+        } else {
+            int addrLen = sizeof(sockaddr_storage);
+            n = ::recvfrom(static_cast<SOCKET>(fd), &data[0], static_cast<int>(options.maxDatagramSize), 0,
+                           reinterpret_cast<sockaddr*>(&addrs[0]), &addrLen);
+        }
         if (n >= 0) {
             len = static_cast<std::size_t>(n);
         } else {
@@ -371,7 +421,8 @@ void UdpSocket::Impl::handleRead() {
         d.data = ByteView(&data[0], len);
         d.from = detail::fromSockaddr(reinterpret_cast<sockaddr*>(&addrs[0]));
         d.truncated = truncated;
-        d.hasDestination = false;
+        d.hasDestination = hasDestination;
+        d.destination = destination;
         ++stats.datagramsReceived;
         stats.bytesReceived += len;
         if (truncated) ++stats.truncated;

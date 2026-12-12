@@ -68,7 +68,7 @@ bool IpAddress::parse(const char* text, IpAddress& out) noexcept {
     }
 
     char copy[64];
-    std::strcpy(copy, text);
+    std::memcpy(copy, text, std::strlen(text) + 1); // length checked above
     std::uint32_t scope = 0;
     char* percent = std::strchr(copy, '%');
     if (percent) {
@@ -221,7 +221,8 @@ std::string Endpoint::toString() const {
 namespace {
 
 #if defined(PULSE_PLATFORM_POSIX)
-// Walk getifaddrs(); `match` returns true to stop.
+// Walk every interface address as (interface index, address); `match`
+// returns true to stop.
 template <class F> bool forEachAddress(F match) {
     ifaddrs* list = nullptr;
     if (::getifaddrs(&list) != 0) return false;
@@ -230,7 +231,7 @@ template <class F> bool forEachAddress(F match) {
         if (it->ifa_addr == nullptr) continue;
         const int family = it->ifa_addr->sa_family;
         if (family != AF_INET && family != AF_INET6) continue;
-        found = match(it->ifa_name, detail::fromSockaddr(it->ifa_addr).address());
+        found = match(::if_nametoindex(it->ifa_name), detail::fromSockaddr(it->ifa_addr).address());
     }
     ::freeifaddrs(list);
     return found;
@@ -252,7 +253,8 @@ template <class F> bool forEachAddress(F match) {
         if (rc == NO_ERROR) {
             for (IP_ADAPTER_ADDRESSES* a = list; a != nullptr && !found; a = a->Next) {
                 for (IP_ADAPTER_UNICAST_ADDRESS* u = a->FirstUnicastAddress; u != nullptr && !found; u = u->Next) {
-                    found = match(a->AdapterName, detail::fromSockaddr(u->Address.lpSockaddr).address());
+                    found = match(static_cast<unsigned>(a->IfIndex),
+                                  detail::fromSockaddr(u->Address.lpSockaddr).address());
                 }
             }
         }
@@ -279,9 +281,9 @@ unsigned Interface::index(std::error_code& ec) const {
     case Kind::Address: {
         unsigned found = 0;
         const IpAddress wanted = address_;
-        forEachAddress([&found, &wanted](const char* name, const IpAddress& a) {
-            if (a.toString() != wanted.toString()) return false;
-            found = ::if_nametoindex(name);
+        forEachAddress([&found, &wanted](unsigned index, const IpAddress& a) {
+            if (a.family() != wanted.family() || std::memcmp(a.bytes(), wanted.bytes(), a.size()) != 0) return false;
+            found = index;
             return found != 0;
         });
         if (found == 0) ec = make_error_code(error::interface_not_found);
@@ -298,8 +300,8 @@ IpAddress Interface::ipv4Address(std::error_code& ec) const {
     const unsigned wantedIndex = index(ec);
     if (ec) return IpAddress();
     IpAddress result;
-    const bool found = forEachAddress([&result, wantedIndex](const char* name, const IpAddress& a) {
-        if (!a.isV4() || ::if_nametoindex(name) != wantedIndex) return false;
+    const bool found = forEachAddress([&result, wantedIndex](unsigned index, const IpAddress& a) {
+        if (!a.isV4() || index != wantedIndex) return false;
         result = a;
         return true;
     });

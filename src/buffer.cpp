@@ -84,14 +84,15 @@ std::size_t Buffer::find(ByteView pattern, std::size_t from) const noexcept {
 
 namespace {
 template <class T> T loadBigEndian(const char* p) noexcept {
-    T v = 0;
-    for (std::size_t i = 0; i < sizeof(T); ++i) v = static_cast<T>((v << 8) | static_cast<unsigned char>(p[i]));
-    return v;
+    std::uint64_t v = 0;
+    for (std::size_t i = 0; i < sizeof(T); ++i) v = (v << 8) | static_cast<unsigned char>(p[i]);
+    return static_cast<T>(v);
 }
-template <class T> void storeBigEndian(char* p, T v) noexcept {
+template <class T> void storeBigEndian(char* p, T value) noexcept {
+    std::uint64_t v = value; // widen: shifting an 8-bit T by 8 is out of range
     for (std::size_t i = sizeof(T); i > 0; --i) {
         p[i - 1] = static_cast<char>(v & 0xff);
-        v = static_cast<T>(v >> 8);
+        v >>= 8;
     }
 }
 } // namespace

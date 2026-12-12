@@ -162,7 +162,7 @@ TEST_CASE("many producers: every post() runs exactly once (PF-04)") {
 
     std::vector<std::thread> producers;
     for (int t = 0; t < kThreads; ++t) {
-        producers.push_back(std::thread([&loop, &sum, &count, t, kPerThread] {
+        producers.push_back(std::thread([&loop, &sum, &count, t] {
             for (int i = 0; i < kPerThread; ++i) {
                 const int value = t * kPerThread + i;
                 loop.post([&sum, &count, value] {
