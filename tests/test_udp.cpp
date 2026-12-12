@@ -6,6 +6,7 @@
 
 #include "test_util.h"
 
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,6 +17,9 @@ using testutil::runUntil;
 
 namespace {
 const pulse::Endpoint kLoopback("127.0.0.1", 0);
+
+// CI sets PULSE_REQUIRE_MULTICAST=1 so a skip there counts as a failure.
+bool multicastRequired() { return std::getenv("PULSE_REQUIRE_MULTICAST") != nullptr; }
 
 pulse::Endpoint boundTo(const pulse::UdpSocket& s) {
     return pulse::Endpoint(pulse::IpAddress::loopbackV4(), s.localEndpoint().port());
@@ -150,6 +154,7 @@ TEST_CASE("multicast join, loopback delivery and destination address (MC-01, MC-
     std::error_code ec = a.joinGroup(group, lo);
     if (ec) {
         MESSAGE("multicast unavailable here (" << ec.message() << "): skipping");
+        CHECK_FALSE(multicastRequired());
         return;
     }
     REQUIRE(ok(b.joinGroup(group, lo)));
@@ -170,10 +175,12 @@ TEST_CASE("multicast join, loopback delivery and destination address (MC-01, MC-
     ec = sender.sendTo(pulse::Endpoint(group, port), pulse::ByteView("tick"));
     if (ec) {
         MESSAGE("multicast send failed here (" << ec.message() << "): skipping");
+        CHECK_FALSE(multicastRequired());
         return;
     }
     if (!runUntil(loop, [&] { return gotA == 1 && gotB == 1; }, milliseconds(1000))) {
         MESSAGE("no multicast loopback delivery on this host: skipping");
+        CHECK_FALSE(multicastRequired());
         return;
     }
     CHECK(destination == group);

@@ -304,12 +304,18 @@ int toSockaddr(const Endpoint& ep, sockaddr_storage& out) noexcept {
     if (ep.isV4()) {
         sockaddr_in* sin = reinterpret_cast<sockaddr_in*>(&out);
         sin->sin_family = AF_INET;
+#if defined(PULSE_PLATFORM_MACOS) || defined(PULSE_PLATFORM_FREEBSD)
+        sin->sin_len = sizeof(sockaddr_in); // checked inside group_req (multicast joins)
+#endif
         sin->sin_port = htons(ep.port());
         std::memcpy(&sin->sin_addr, ep.address().bytes(), 4);
         return static_cast<int>(sizeof(sockaddr_in));
     }
     sockaddr_in6* sin6 = reinterpret_cast<sockaddr_in6*>(&out);
     sin6->sin6_family = AF_INET6;
+#if defined(PULSE_PLATFORM_MACOS) || defined(PULSE_PLATFORM_FREEBSD)
+    sin6->sin6_len = sizeof(sockaddr_in6);
+#endif
     sin6->sin6_port = htons(ep.port());
     std::memcpy(&sin6->sin6_addr, ep.address().bytes(), 16);
     sin6->sin6_scope_id = ep.address().scopeId();

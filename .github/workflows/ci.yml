@@ -9,6 +9,7 @@ on:
 
 env:
   DOCTEST_VERSION: v2.4.11
+  PULSE_REQUIRE_MULTICAST: "1" # the multicast test must run, not skip
 
 jobs:
   linux:
