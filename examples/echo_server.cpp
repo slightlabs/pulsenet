@@ -1,7 +1,11 @@
-// TCP echo server with a heartbeat timer, all on one thread.
+// TCP echo server with a heartbeat timer.
 //
-//   echo_server [port]          (default 9000)
+//   echo_server [port] [threads]   (default 9000, 0)
 //   then: nc 127.0.0.1 9000
+//
+// With threads = 0 everything runs on one thread. Otherwise the main loop
+// accepts and hands each connection to a pool of I/O threads (TS-07); the
+// callbacks then run on those threads.
 #include "pulsenet/pulsenet.h"
 
 #include <cstdio>
@@ -9,9 +13,13 @@
 
 int main(int argc, char** argv) {
     const std::uint16_t port = static_cast<std::uint16_t>(argc > 1 ? std::atoi(argv[1]) : 9000);
+    const int threads = argc > 2 ? std::atoi(argv[2]) : 0;
 
     pulse::EventManager loop;
+    pulse::EventLoopThreadPool pool(loop, static_cast<std::size_t>(threads > 0 ? threads : 0));
+    pool.start();
     pulse::TcpServer server(loop, pulse::Endpoint(pulse::IpAddress::anyV4(), port));
+    server.setLoopPool(pool); // a pool of 0 keeps connections on `loop`
 
     server.onAccept([](const pulse::TcpConnectionPtr& conn) {
         std::printf("#%llu connected from %s\n", static_cast<unsigned long long>(conn->id()),
@@ -31,10 +39,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "listen on port %u: %s\n", static_cast<unsigned>(port), ec.message().c_str());
         return 1;
     }
-    std::printf("echo server on %s (%s backend)\n", server.localEndpoint().toString().c_str(), loop.backendName());
+    std::printf("echo server on %s (%s backend, %d I/O thread(s))\n", server.localEndpoint().toString().c_str(),
+                loop.backendName(), threads > 0 ? threads : 1);
 
     pulse::TimerHandle heartbeat = loop.runEvery(std::chrono::seconds(10), [&server] {
-        std::printf("heartbeat: %zu connection(s)\n", server.connectionCount());
+        std::printf("heartbeat: %llu connection(s)\n", static_cast<unsigned long long>(server.connectionCount()));
     });
     (void)heartbeat;
 

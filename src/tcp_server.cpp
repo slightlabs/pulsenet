@@ -1,9 +1,12 @@
 #include "pulsenet/tcp_server.h"
 #include "pulsenet/error.h"
+#include "pulsenet/event_loop_thread.h"
 
 #include "detail/sys.h"
 #include "detail/tcp_impl.h"
 
+#include <atomic>
+#include <mutex>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -17,17 +20,78 @@ namespace pulse {
 
 using detail::TcpConnectionImpl;
 
+namespace {
+
+// State shared between the server (on its loop) and connections handed off
+// to pool loops (TS-07). Handed-off connections keep it alive, so it may
+// outlive the server.
+struct HandOff : detail::TcpOwner {
+    struct Entry {
+        TcpConnectionPtr conn;
+        EventManager* loop;
+    };
+
+    HandOff() : count(0), detached(false), server(nullptr), base(nullptr) {}
+
+    std::mutex mutex;
+    std::unordered_map<std::uint64_t, Entry> connections; // guarded by mutex
+    std::atomic<std::size_t> count; // handed off and not closed yet, in flight included
+    bool detached;                  // guarded by mutex: the server or its loop is gone
+    TcpServer::AcceptCallback acceptCb; // set before start(); read on every loop
+    void* server;                   // the TcpServer::Impl; touched only on the server's loop
+    EventManager* base;             // the server's loop
+
+    void connectionEstablished(const TcpConnectionPtr&) override {}
+    void connectFailed(const TcpConnectionPtr&, std::error_code) override {}
+    // On the connection's loop.
+    void connectionClosed(const TcpConnectionPtr& conn, std::error_code) override { forget(conn->id()); }
+
+    void forget(std::uint64_t id) {
+        TcpConnectionPtr last; // released outside the lock
+        std::lock_guard<std::mutex> lock(mutex);
+        std::unordered_map<std::uint64_t, Entry>::iterator it = connections.find(id);
+        if (it == connections.end()) return;
+        last = std::move(it->second.conn);
+        connections.erase(it);
+        count.fetch_sub(1, std::memory_order_relaxed);
+    }
+};
+
+// An accepted descriptor on its way to another loop: closed if the task
+// never runs (its loop was destroyed first).
+struct PendingSocket {
+    PendingSocket(NativeHandle f, std::shared_ptr<HandOff> h) : fd(f), handOff(std::move(h)) {}
+    ~PendingSocket() {
+        if (fd != kInvalidHandle) {
+            detail::closeSocket(fd);
+            handOff->count.fetch_sub(1, std::memory_order_relaxed);
+        }
+    }
+    NativeHandle release() {
+        NativeHandle f = fd;
+        fd = kInvalidHandle;
+        return f;
+    }
+    NativeHandle fd;
+    std::shared_ptr<HandOff> handOff;
+};
+
+} // namespace
+
 struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     Impl(EventManager& eventManager, const Endpoint& listenOn, const TcpServerOptions& serverOptions)
         : loop(&eventManager), endpoint(listenOn), options(serverOptions),
           handlers(std::make_shared<detail::TcpHandlers>()), listenFd(kInvalidHandle), watcher(eventManager),
-          acceptLater(eventManager), reserveFd(-1) {
+          acceptLater(eventManager), reserveFd(-1), pool(nullptr), handOff(std::make_shared<HandOff>()) {
+        handOff->server = this;
+        handOff->base = &eventManager;
         detail::LoopAccess::impl(eventManager).linkResource(this);
     }
 
     ~Impl() override {
         stopListening();
         detachConnections();
+        detachHandOff(true);
         if (loop) detail::LoopAccess::impl(*loop).unlinkResource(this);
     }
 
@@ -35,7 +99,6 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     Endpoint endpoint;
     TcpServerOptions options;
     std::shared_ptr<detail::TcpHandlers> handlers;
-    AcceptCallback acceptCb;
     ErrorCallback acceptErrorCb;
 
     NativeHandle listenFd;
@@ -44,6 +107,8 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     int reserveFd;     // spare descriptor for the EMFILE technique (TS-05)
     std::unordered_map<std::uint64_t, TcpConnectionPtr> connections;
     detail::AliveFlag alive;
+    EventLoopThreadPool* pool;
+    std::shared_ptr<HandOff> handOff;
 
     std::error_code start();
     void stopListening();
@@ -52,13 +117,20 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     void reportError(std::error_code ec);
     bool recoverFromFdExhaustion();
     void detachConnections();
+    void handOffTo(EventManager& target, NativeHandle fd);
+    void detachHandOff(bool closeConnections);
+    std::size_t totalConnections() const {
+        return connections.size() + handOff->count.load(std::memory_order_relaxed);
+    }
 
     void connectionEstablished(const TcpConnectionPtr&) override {}
     void connectFailed(const TcpConnectionPtr&, std::error_code) override {}
     void connectionClosed(const TcpConnectionPtr& conn, std::error_code) override { connections.erase(conn->id()); }
 
     void onLoopDestroyed() override {
-        // Connections are loop resources of their own and close themselves.
+        // Connections are loop resources of their own and close themselves;
+        // handed-off ones live on other loops and stay open.
+        detachHandOff(false);
         stopListening();
         acceptLater.cancel();
         loop = nullptr;
@@ -190,10 +262,17 @@ bool TcpServer::Impl::recoverFromFdExhaustion() {
 }
 
 void TcpServer::Impl::newConnection(NativeHandle fd) {
-    if (options.maxConnections != 0 && connections.size() >= options.maxConnections) {
+    if (options.maxConnections != 0 && totalConnections() >= options.maxConnections) {
         detail::closeSocket(fd); // TS-06
         reportError(make_error_code(error::too_many_connections));
         return;
+    }
+    if (pool) {
+        EventManager& target = pool->next();
+        if (&target != loop) {
+            handOffTo(target, fd);
+            return;
+        }
     }
     std::shared_ptr<TcpConnectionImpl> conn = std::make_shared<TcpConnectionImpl>(
         *loop, fd, TcpState::Connected, options.connection, handlers, static_cast<detail::TcpOwner*>(this));
@@ -205,15 +284,85 @@ void TcpServer::Impl::newConnection(NativeHandle fd) {
     }
     TcpConnectionPtr ptr = conn;
     connections[conn->id_] = ptr;
-    if (acceptCb) {
+    if (handOff->acceptCb) {
         detail::AliveGuard guard(alive);
-        const bool keep = acceptCb(ptr);
+        const bool keep = handOff->acceptCb(ptr);
         if (!guard.alive) return;
         if (!keep && conn->state_ != TcpState::Disconnected) {
             conn->detachOwner();
             conn->closeSilently();
             connections.erase(conn->id_);
         }
+    }
+}
+
+// TS-07: create the connection on `target`'s thread, so everything about it
+// (registration, callbacks, timers) happens there.
+void TcpServer::Impl::handOffTo(EventManager& target, NativeHandle fd) {
+    handOff->count.fetch_add(1, std::memory_order_relaxed);
+    std::shared_ptr<PendingSocket> pending = std::make_shared<PendingSocket>(fd, handOff);
+    std::shared_ptr<detail::TcpHandlers> sharedHandlers = handlers;
+    const TcpConnectionOptions connectionOptions = options.connection;
+    target.post([pending, sharedHandlers, connectionOptions] {
+        EventManager& here = *EventManager::current();
+        std::shared_ptr<HandOff> h = pending->handOff;
+        std::shared_ptr<TcpConnectionImpl> conn = std::make_shared<TcpConnectionImpl>(
+            here, pending->release(), TcpState::Connected, connectionOptions, sharedHandlers,
+            static_cast<detail::TcpOwner*>(h.get()));
+        conn->ownerKeepAlive_ = h;
+        std::error_code ec = conn->start();
+        {
+            std::lock_guard<std::mutex> lock(h->mutex);
+            if (ec || h->detached) {
+                conn->detachOwner();
+                conn->closeSilently();
+                h->count.fetch_sub(1, std::memory_order_relaxed);
+                // Report on the server's loop; it outlives the server, which
+                // sets `detached` before going away.
+                if (ec && !h->detached)
+                    h->base->post([h, ec] {
+                        if (h->server) static_cast<TcpServer::Impl*>(h->server)->reportError(ec);
+                    });
+                return;
+            }
+            HandOff::Entry entry = {conn, &here};
+            h->connections[conn->id_] = entry;
+        }
+        if (h->acceptCb) {
+            TcpConnectionPtr ptr = conn;
+            const bool keep = h->acceptCb(ptr);
+            if (!keep && conn->state_ != TcpState::Disconnected) {
+                conn->detachOwner();
+                conn->closeSilently();
+                h->forget(conn->id_);
+            }
+        }
+    });
+}
+
+// The server or its loop is going away: stop reporting to it. With
+// `closeConnections` (the server is destroyed), close handed-off
+// connections on their own loops, like detachConnections() does here.
+void TcpServer::Impl::detachHandOff(bool closeConnections) {
+    std::vector<HandOff::Entry> list;
+    {
+        std::lock_guard<std::mutex> lock(handOff->mutex);
+        handOff->detached = true;
+        handOff->server = nullptr;
+        if (closeConnections) {
+            for (std::unordered_map<std::uint64_t, HandOff::Entry>::iterator it = handOff->connections.begin();
+                 it != handOff->connections.end(); ++it)
+                list.push_back(it->second);
+            handOff->connections.clear();
+        }
+    }
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        TcpConnectionPtr c = list[i].conn;
+        list[i].loop->post([c] {
+            TcpConnectionImpl& ci = detail::impl(*c);
+            ci.detachOwner();
+            ci.closeSilently();
+        });
     }
 }
 
@@ -242,7 +391,8 @@ TcpServer::TcpServer(EventManager& loop, const Endpoint& listenOn, const TcpServ
 
 TcpServer::~TcpServer() { delete impl_; }
 
-void TcpServer::onAccept(AcceptCallback cb) { impl_->acceptCb = std::move(cb); }
+void TcpServer::onAccept(AcceptCallback cb) { impl_->handOff->acceptCb = std::move(cb); }
+void TcpServer::setLoopPool(EventLoopThreadPool& pool) { impl_->pool = &pool; }
 void TcpServer::onData(TcpDataCallback cb) { impl_->handlers->onData = std::move(cb); }
 void TcpServer::onWriteComplete(TcpConnectionCallback cb) { impl_->handlers->onWriteComplete = std::move(cb); }
 void TcpServer::onHighWatermark(TcpHighWatermarkCallback cb) { impl_->handlers->onHighWatermark = std::move(cb); }
@@ -259,6 +409,19 @@ void TcpServer::closeAll() {
          it != impl_->connections.end(); ++it)
         list.push_back(it->second);
     for (std::size_t i = 0; i < list.size(); ++i) list[i]->close();
+
+    // Handed-off connections close on their own loops.
+    std::vector<HandOff::Entry> remote;
+    {
+        std::lock_guard<std::mutex> lock(impl_->handOff->mutex);
+        for (std::unordered_map<std::uint64_t, HandOff::Entry>::iterator it = impl_->handOff->connections.begin();
+             it != impl_->handOff->connections.end(); ++it)
+            remote.push_back(it->second);
+    }
+    for (std::size_t i = 0; i < remote.size(); ++i) {
+        TcpConnectionPtr c = remote[i].conn;
+        remote[i].loop->post([c] { c->close(); });
+    }
 }
 
 bool TcpServer::listening() const noexcept { return impl_->listenFd != kInvalidHandle; }
@@ -269,6 +432,6 @@ Endpoint TcpServer::localEndpoint() const {
     return detail::localEndpoint(impl_->listenFd, ec);
 }
 
-std::size_t TcpServer::connectionCount() const noexcept { return impl_->connections.size(); }
+std::size_t TcpServer::connectionCount() const noexcept { return impl_->totalConnections(); }
 
 } // namespace pulse

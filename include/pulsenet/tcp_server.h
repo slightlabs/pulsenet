@@ -1,8 +1,14 @@
 // pulse::TcpServer: listen and accept TCP connections (TS-01..TS-06, TS-08).
 //
-// Accepted connections live on the server's EventManager. The server keeps
-// a reference to each one until it closes; callbacks set here apply to every
+// Accepted connections live on the server's EventManager, or, with
+// setLoopPool(), on the pool's loops in turn (TS-07). The server keeps a
+// reference to each one until it closes; callbacks set here apply to every
 // connection unless the connection replaces them.
+//
+// With a loop pool, a connection's callbacks (onAccept included) run on its
+// own loop's thread, so they may run on several threads at once. Set every
+// callback before start(), and keep the pool running until the server is
+// destroyed.
 #pragma once
 
 #include "pulsenet/config.h"
@@ -16,6 +22,7 @@
 namespace pulse {
 
 class EventManager;
+class EventLoopThreadPool;
 
 struct TcpServerOptions {
     TcpServerOptions()
@@ -53,6 +60,10 @@ public:
     PULSE_API void onClose(TcpCloseCallback cb);
     // accept() failures, including running out of descriptors (TS-05).
     PULSE_API void onAcceptError(ErrorCallback cb);
+
+    // Hand accepted connections to `pool`'s loops, round robin (TS-07).
+    // Call before start(). A pool of 0 threads keeps them on this loop.
+    PULSE_API void setLoopPool(EventLoopThreadPool& pool);
 
     // Bind and listen. Port 0 picks a free port: see localEndpoint() (TS-01).
     PULSE_API std::error_code start();

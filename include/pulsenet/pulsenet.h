@@ -8,6 +8,7 @@
 #include "pulsenet/error.h"
 #include "pulsenet/function.h"
 #include "pulsenet/event_manager.h"
+#include "pulsenet/event_loop_thread.h"
 #include "pulsenet/timer.h"
 #include "pulsenet/io_watcher.h"
 #include "pulsenet/endpoint.h"

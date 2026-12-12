@@ -10,7 +10,7 @@ Installed names use **pulsenet** (`#include <pulsenet/pulsenet.h>`, `-lpulsenet`
 
 Documentation: [API reference, spec, perf report and coverage](https://slightlabs.github.io/pulsenet/) (built from `main` by the Pages workflow). In the repository: [requirements](docs/requirements.md) and [performance](docs/perf.md).
 
-**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. `bench_perf` measures TCP and UDP latency and throughput; it fills a 1 Gbit/s link with one connection (see [performance](docs/perf.md)). Line coverage is about 95% on Linux. Not yet done: loop thread pools with connection hand-off, framing codecs and logging hooks.
+**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. `bench_perf` measures TCP and UDP latency and throughput; it fills a 1 Gbit/s link with one connection (see [performance](docs/perf.md)). Line coverage is about 95% on Linux. Not yet done: framing codecs and logging hooks.
 
 ## Example
 
@@ -51,8 +51,24 @@ The main classes:
 | `Timer`, `TimerHandle` | Owned restartable timer; handle to a loop timer |
 | `IoWatcher` | Readiness callbacks for your own descriptors (pipes, signalfd, ...) |
 | `TcpServer`, `TcpClient`, `TcpConnection` | TCP with back-pressure, half-close, idle timeout, keep-alive, reconnect with back-off |
+| `EventLoopThread`, `EventLoopThreadPool` | Loops on their own threads; a `TcpServer` can hand accepted connections to a pool round robin |
 | `UdpSocket` | Datagrams with `recvmmsg`/`sendmmsg` batching, broadcast, multicast (any-source and source-specific) |
 | `Endpoint`, `IpAddress`, `Interface`, `Buffer` | Addressing and byte buffers |
+
+To use several cores, either run one loop per thread with a `TcpServer` on each (`reusePort`, so the kernel spreads connections), or accept on one loop and hand connections to a pool:
+
+```cpp
+pulse::EventManager loop;
+pulse::EventLoopThreadPool pool(loop, 4); // 4 I/O threads
+pool.start();
+pulse::TcpServer server(loop, pulse::Endpoint("0.0.0.0", 9000));
+server.setLoopPool(pool); // each connection lives on one pool thread
+server.onData([](const pulse::TcpConnectionPtr& c, pulse::Buffer& in) { c->send(in); });
+server.start();
+loop.run();
+```
+
+A connection's callbacks run on its own loop's thread, so with a pool they may run on several threads at once.
 
 Every handle may be closed or destroyed inside any callback, including its own. Errors are `std::error_code`; compare with `pulse::errc` values for portable checks.
 

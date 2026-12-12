@@ -11,6 +11,8 @@
 //   udp-throughput  blast --size byte datagrams; the server reports what arrived
 //
 // Options: --port P (9000)  --threads N (1)  --connections C (1)
+//          --pool N (server): one accepting loop that hands TCP connections
+//          to N I/O threads (TS-07), instead of N SO_REUSEPORT listeners
 //          --duration S (5)  --size B  --bind A (server, 0.0.0.0)  --json FILE
 //
 // Wire protocol. TCP: the first byte selects the mode, 'E' (echo) or 'S'
@@ -45,7 +47,7 @@ std::int64_t nowNs() {
 
 struct Options {
     Options()
-        : mode("suite"), host("127.0.0.1"), bind("0.0.0.0"), port(9000), threads(1), connections(1), duration(5.0),
+        : mode("suite"), host("127.0.0.1"), bind("0.0.0.0"), port(9000), threads(1), pool(0), connections(1), duration(5.0),
           size(0) {}
     std::string mode;
     std::string test;
@@ -53,6 +55,7 @@ struct Options {
     std::string bind;
     std::uint16_t port;
     int threads;
+    int pool;
     int connections;
     double duration;
     std::size_t size;
@@ -61,7 +64,7 @@ struct Options {
 
 [[noreturn]] void usage() {
     std::fprintf(stderr,
-                 "usage: bench_perf [server|client] [--host H] [--bind A] [--port P] [--threads N]\n"
+                 "usage: bench_perf [server|client] [--host H] [--bind A] [--port P] [--threads N] [--pool N]\n"
                  "                  [--connections C] [--duration S] [--size B] [--test T] [--json FILE]\n"
                  "tests: tcp-latency tcp-throughput udp-latency udp-throughput\n");
     std::exit(2);
@@ -79,6 +82,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--bind") o.bind = v;
         else if (a == "--port") o.port = static_cast<std::uint16_t>(std::atoi(v));
         else if (a == "--threads") o.threads = std::max(1, std::atoi(v));
+        else if (a == "--pool") o.pool = std::max(0, std::atoi(v));
         else if (a == "--connections") o.connections = std::max(1, std::atoi(v));
         else if (a == "--duration") o.duration = std::atof(v);
         else if (a == "--size") o.size = static_cast<std::size_t>(std::atol(v));
@@ -149,6 +153,8 @@ public:
         return ec;
     }
 
+    void setLoopPool(pulse::EventLoopThreadPool& pool) { tcp_.setLoopPool(pool); }
+
     pulse::Endpoint tcpEndpoint() const { return tcp_.localEndpoint(); }
     pulse::Endpoint udpEndpoint() const { return udp_.localEndpoint(); }
 
@@ -217,6 +223,33 @@ int runServer(const Options& o) {
     ServerStats stats;
     std::atomic<int> started(0);
     std::atomic<bool> failed(false);
+
+    if (o.pool > 0) {
+        // One loop accepts (and serves UDP); TCP connections go to the pool.
+        pulse::EventManager loop;
+        pulse::EventLoopThreadPool pool(loop, static_cast<std::size_t>(o.pool));
+        pool.start();
+        ServerLoop server(loop, ep, stats, false);
+        server.setLoopPool(pool);
+        const std::error_code ec = server.start(ep);
+        if (ec) {
+            std::fprintf(stderr, "cannot listen on %s: %s\n", ep.toString().c_str(), ec.message().c_str());
+            return 1;
+        }
+        std::printf("pulse perf server on %s (TCP and UDP), 1 accept loop + %d I/O thread(s)\n",
+                    ep.toString().c_str(), o.pool);
+        std::uint64_t lastBytes = 0;
+        loop.runEvery(std::chrono::seconds(1), [&] {
+            const std::uint64_t b = stats.tcpBytes.load();
+            if (b != lastBytes)
+                std::printf("tcp %8.1f MB/s  connections %llu\n", static_cast<double>(b - lastBytes) / 1e6,
+                            static_cast<unsigned long long>(stats.connections.load()));
+            std::fflush(stdout);
+            lastBytes = b;
+        });
+        loop.run();
+        return 0;
+    }
 
     std::vector<std::thread> threads;
     for (int t = 0; t < o.threads; ++t) {

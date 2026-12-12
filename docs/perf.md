@@ -17,7 +17,10 @@ throughput with Pulse on both ends. It has three modes:
 | `udp-throughput` | Sends `--size` byte datagrams as fast as the socket accepts them; the server reports how many arrived. |
 
 Other options: `--port` (9000), `--connections`, `--threads`, `--duration`
-(seconds, 5) and `--bind` (server address, 0.0.0.0).
+(seconds, 5) and `--bind` (server address, 0.0.0.0). On the server,
+`--threads N` runs N loops that each listen with `SO_REUSEPORT`, and
+`--pool N` runs one accepting loop that hands TCP connections to N I/O
+threads instead (`EventLoopThreadPool`, TS-07).
 
 ## Building for measurement
 

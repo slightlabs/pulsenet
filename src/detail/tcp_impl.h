@@ -78,6 +78,7 @@ public:
     std::shared_ptr<TcpHandlers> shared_;
     TcpHandlers own_; // per-connection overrides
     TcpOwner* owner_;
+    std::shared_ptr<void> ownerKeepAlive_; // keeps owner_ valid across threads (TS-07 hand-off)
 
     bool readPaused_;
     bool readScheduled_;
