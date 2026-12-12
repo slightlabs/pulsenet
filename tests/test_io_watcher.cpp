@@ -21,7 +21,11 @@ namespace {
 struct Pipe {
     Pipe() {
         int fds[2];
-        REQUIRE(::pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
+        REQUIRE(::pipe(fds) == 0); // pipe2() is missing on macOS
+        for (int i = 0; i < 2; ++i) {
+            ::fcntl(fds[i], F_SETFL, ::fcntl(fds[i], F_GETFL) | O_NONBLOCK);
+            ::fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+        }
         reader = fds[0];
         writer = fds[1];
     }

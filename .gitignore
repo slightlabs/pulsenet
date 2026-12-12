@@ -15,3 +15,4 @@ deactivate_*.sh
 .vscode/
 .idea/
 *.swp
+third_party/

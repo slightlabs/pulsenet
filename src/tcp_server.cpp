@@ -151,7 +151,10 @@ void TcpServer::Impl::handleAccept() {
             if (!guard.alive) return;
             continue;
         }
-        if (detail::wouldBlock(ec)) return;
+        if (detail::wouldBlock(ec)) {
+            watcher.rearm(IoEvents::Readable);
+            return;
+        }
 #if defined(PULSE_PLATFORM_POSIX)
         if (ec.value() == EMFILE || ec.value() == ENFILE) {
             reportError(ec);

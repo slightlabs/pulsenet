@@ -158,7 +158,10 @@ void TcpConnectionImpl::handleRead(bool untilBlocked) {
             // A short read means the socket is drained: later data raises a new
             // edge. But a FIN (or error) that arrived with this data raises no
             // further edge, so then keep reading until EOF or EAGAIN.
-            if (got < room + sizeof extra && !untilBlocked) return;
+            if (got < room + sizeof extra && !untilBlocked) {
+                watcher_.rearm(IoEvents::Readable);
+                return;
+            }
             if (total >= options_.maxReadPerEvent) {
                 scheduleRead(); // let other handles run (EM-11)
                 return;
@@ -167,7 +170,10 @@ void TcpConnectionImpl::handleRead(bool untilBlocked) {
             handlePeerShutdown();
             return;
         } else {
-            if (wouldBlock(ec)) return;
+            if (wouldBlock(ec)) {
+                watcher_.rearm(IoEvents::Readable);
+                return;
+            }
             closeWithError(ec);
             return;
         }
@@ -262,6 +268,7 @@ std::error_code TcpConnectionImpl::sendParts(const ByteView* parts, std::size_t 
         }
     }
 
+    if (before == 0) watcher_.rearm(IoEvents::Writable); // wait for the socket to drain
     if (before < options_.highWatermark && queued_ >= options_.highWatermark && highWatermarkCallback()) {
         TcpConnectionPtr guard = self();
         highWatermarkCallback()(guard, queued_);
@@ -299,7 +306,10 @@ bool TcpConnectionImpl::flush() {
         std::error_code ec;
         const long w = writev(fd_, vecs, n, ec);
         if (w < 0) {
-            if (wouldBlock(ec)) return true;
+            if (wouldBlock(ec)) {
+                watcher_.rearm(IoEvents::Writable);
+                return true;
+            }
             closeWithError(ec);
             return false;
         }
@@ -322,7 +332,10 @@ bool TcpConnectionImpl::flush() {
             }
             output_.pop_front();
         }
-        if (static_cast<std::size_t>(w) < offered) return true; // socket buffer full
+        if (static_cast<std::size_t>(w) < offered) { // socket buffer full
+            watcher_.rearm(IoEvents::Writable);
+            return true;
+        }
     }
     return true;
 }

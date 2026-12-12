@@ -60,6 +60,11 @@ std::error_code IoWatcher::modify(unsigned events) {
     return ec;
 }
 
+void IoWatcher::rearm(unsigned events) noexcept {
+    if (!active_ || loop_ == nullptr) return;
+    loop_->impl_->poller->rearm(handle_, events & (IoEvents::Readable | IoEvents::Writable));
+}
+
 void IoWatcher::stop() noexcept {
     if (!active_ || loop_ == nullptr) return;
     EventManager::Impl& im = *loop_->impl_;

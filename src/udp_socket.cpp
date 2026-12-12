@@ -155,8 +155,12 @@ std::error_code UdpSocket::Impl::applyOptions() {
     if (options.sendBufferSize > 0 && (ec = detail::setOption(fd, SOL_SOCKET, SO_SNDBUF, options.sendBufferSize)))
         return ec;
     if (options.tos >= 0) {
+#if defined(IPV6_TCLASS)
         ec = v4 ? detail::setOption(fd, IPPROTO_IP, IP_TOS, options.tos)
                 : detail::setOption(fd, IPPROTO_IPV6, IPV6_TCLASS, options.tos);
+#else
+        ec = v4 ? detail::setOption(fd, IPPROTO_IP, IP_TOS, options.tos) : make_error_code(error::not_supported);
+#endif
         if (ec) return ec;
     }
     if (!options.bindDevice.empty()) {
@@ -303,7 +307,10 @@ void UdpSocket::Impl::handleRead() {
         if (received < 0) {
             const std::error_code ec = detail::lastSocketError();
             if (detail::interrupted(ec)) continue;
-            if (detail::wouldBlock(ec)) return;
+            if (detail::wouldBlock(ec)) {
+                watcher.rearm(IoEvents::Readable);
+                return;
+            }
             reportError(ec); // e.g. ECONNREFUSED from an earlier send on a connected socket
             if (!guard.alive || fd == kInvalidHandle) return;
             continue;
@@ -331,7 +338,10 @@ void UdpSocket::Impl::handleRead() {
                 if (!guard.alive || fd == kInvalidHandle) return;
             }
         }
-        if (static_cast<std::size_t>(received) < batch) return; // drained
+        if (static_cast<std::size_t>(received) < batch) { // drained
+            watcher.rearm(IoEvents::Readable);
+            return;
+        }
 #else
         // Windows: one datagram per call; truncation is WSAEMSGSIZE.
         (void)batch;
@@ -344,7 +354,10 @@ void UdpSocket::Impl::handleRead() {
             len = static_cast<std::size_t>(n);
         } else {
             const std::error_code ec = detail::lastSocketError();
-            if (detail::wouldBlock(ec)) return;
+            if (detail::wouldBlock(ec)) {
+                watcher.rearm(IoEvents::Readable);
+                return;
+            }
             if (ec.value() == WSAEMSGSIZE) {
                 truncated = true;
                 len = options.maxDatagramSize;
@@ -421,8 +434,10 @@ std::error_code UdpSocket::Impl::queueOrDrop(const Endpoint* to, ByteView bytes)
     o.hasAddress = to != nullptr;
     if (to) o.to = *to;
     o.data.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    const bool wasEmpty = queue.empty();
     queue.push_back(std::move(o));
     queuedBytes += bytes.size();
+    if (wasEmpty) watcher.rearm(IoEvents::Writable); // wait for the socket to drain
     return std::error_code();
 }
 
@@ -449,7 +464,10 @@ void UdpSocket::Impl::flushQueue() {
         if (sent < 0) {
             const std::error_code ec = detail::lastSocketError();
             if (detail::interrupted(ec)) continue;
-            if (detail::wouldBlock(ec)) return;
+            if (detail::wouldBlock(ec)) {
+                watcher.rearm(IoEvents::Writable);
+                return;
+            }
             // Drop the datagram that failed and report it; keep going.
             queuedBytes -= queue.front().data.size();
             queue.pop_front();
@@ -463,12 +481,18 @@ void UdpSocket::Impl::flushQueue() {
             queuedBytes -= queue.front().data.size();
             queue.pop_front();
         }
-        if (static_cast<std::size_t>(sent) < n) return; // socket buffer full again
+        if (static_cast<std::size_t>(sent) < n) { // socket buffer full again
+            watcher.rearm(IoEvents::Writable);
+            return;
+        }
 #else
         Outgoing& o = queue.front();
         bool blocked = false;
         const std::error_code ec = sendNow(o.hasAddress ? &o.to : nullptr, ByteView(o.data), blocked);
-        if (blocked) return;
+        if (blocked) {
+            watcher.rearm(IoEvents::Writable);
+            return;
+        }
         queuedBytes -= o.data.size();
         queue.pop_front();
         if (ec) {

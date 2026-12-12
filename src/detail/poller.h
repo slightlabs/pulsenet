@@ -47,6 +47,17 @@ public:
     // Stop watching. Removing a handle that was already closed is not an error.
     virtual std::error_code remove(NativeHandle handle) = 0;
 
+    // Edge-triggered handles: the caller tried to read (kPollReadable) or
+    // write (kPollWritable) and stopped before the next event can be relied
+    // on: the call would block, or returned less than asked. Backends with
+    // true edge notification (epoll, kqueue) ignore it; the AFD backend
+    // re-arms that direction, which it suspends after each report so a
+    // writable socket does not wake the loop forever.
+    virtual void rearm(NativeHandle handle, unsigned directions) {
+        (void)handle;
+        (void)directions;
+    }
+
     // Wait until `deadline` (steady-clock nanoseconds; kNoDeadline = forever;
     // a deadline already passed = poll) and fill at most maxEvents entries
     // of `out`. Returns the number filled; 0 on timeout, wake-up or EINTR.

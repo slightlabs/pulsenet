@@ -21,7 +21,13 @@ TEST_CASE("one EventManager per thread (EM-01)") {
         pulse::EventManager loop;
         CHECK(pulse::EventManager::current() == &loop);
         CHECK(loop.isInLoopThread());
+#if defined(__linux__)
         CHECK(std::string(loop.backendName()) == "epoll");
+#elif defined(_WIN32)
+        CHECK(std::string(loop.backendName()) == "afd");
+#else
+        CHECK(std::string(loop.backendName()) == "kqueue");
+#endif
 
         bool threw = false;
         try {

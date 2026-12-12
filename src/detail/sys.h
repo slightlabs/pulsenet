@@ -9,6 +9,11 @@
 #include "pulsenet/native_handle.h"
 
 #if defined(PULSE_PLATFORM_WINDOWS)
+// Windows 7 or later: inet_pton, if_nametoindex, group_req, FILE_SKIP_SET_EVENT_ON_HANDLE.
+#  if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0601
+#    undef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0601
+#  endif
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
@@ -18,7 +23,15 @@
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
 #  include <mswsock.h>
+#  include <mstcpip.h>
 #  include <iphlpapi.h>
+#  include <netioapi.h>
+#  ifndef IF_NAMESIZE
+#    define IF_NAMESIZE 256
+#  endif
+#  ifndef WSA_FLAG_NO_HANDLE_INHERIT
+#    define WSA_FLAG_NO_HANDLE_INHERIT 0x80
+#  endif
 #else
 #  include <arpa/inet.h>
 #  include <net/if.h>

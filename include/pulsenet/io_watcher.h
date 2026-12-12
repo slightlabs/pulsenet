@@ -46,6 +46,10 @@ public:
     PULSE_API std::error_code start(NativeHandle handle, unsigned events, Callback callback);
     PULSE_API std::error_code modify(unsigned events);
     PULSE_API void stop() noexcept;
+    // With EdgeTriggered: call after a read or write would block (or came
+    // back short), passing the direction(s). Required on Windows, where
+    // readiness is re-armed explicitly; costs nothing elsewhere.
+    PULSE_API void rearm(unsigned events) noexcept;
 
     bool active() const noexcept { return active_; }
     NativeHandle handle() const noexcept { return handle_; }

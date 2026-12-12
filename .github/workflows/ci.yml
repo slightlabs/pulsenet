@@ -1,0 +1,125 @@
+# Build and test on Linux, macOS and Windows (BP-11).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  DOCTEST_VERSION: v2.4.11
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.toolchain }} ${{ matrix.std }} ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { toolchain: gcc, std: c++11, build: release }
+          - { toolchain: gcc, std: c++20, build: release }
+          - { toolchain: gcc, std: c++11, build: asan }
+          - { toolchain: gcc, std: c++11, build: tsan }
+          - { toolchain: clang, std: c++11, build: release }
+          - { toolchain: clang, std: c++17, build: asan }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch doctest
+        run: |
+          mkdir -p third_party/doctest
+          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - name: Build and test
+        run: make -j4 test examples TOOLCHAIN=${{ matrix.toolchain }} CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE=$PWD/third_party
+
+  macos:
+    name: macOS clang ${{ matrix.std }} ${{ matrix.build }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { std: c++11, build: release }
+          - { std: c++17, build: asan }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch doctest
+        run: |
+          mkdir -p third_party/doctest
+          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - name: Build and test
+        run: make -j4 test examples CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE=$PWD/third_party
+
+  windows-mingw:
+    name: Windows MinGW-w64 ${{ matrix.std }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        std: [c++11, c++17]
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: make curl mingw-w64-x86_64-gcc
+      - name: Fetch doctest
+        run: |
+          mkdir -p third_party/doctest
+          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - name: Build and test
+        run: make -j4 test examples CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE=$(pwd)/third_party
+
+  windows-msvc:
+    name: Windows MSVC ${{ matrix.std }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        std: [c++14, c++20]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Locate the MSVC linker
+        shell: pwsh
+        # MSYS2 has its own link.exe; pass MSVC's by full path.
+        run: |
+          "MSVC_LINK=$((Get-Command link.exe).Source)" >> $env:GITHUB_ENV
+          "MSVC_LIB=$((Get-Command lib.exe).Source)" >> $env:GITHUB_ENV
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: false
+          path-type: inherit
+          install: make curl
+      - name: Fetch doctest
+        shell: msys2 {0}
+        run: |
+          mkdir -p third_party/doctest
+          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - name: Build and test
+        shell: msys2 {0}
+        run: |
+          make -j4 test examples TOOLCHAIN=msvc CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
+            MSVC_LINK="$(cygpath -u "$MSVC_LINK")" MSVC_LIB="$(cygpath -u "$MSVC_LIB")"
+
+  conan:
+    name: Conan package (Linux, static and shared)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Conan
+        run: pip install "conan>=2,<3"
+      - name: Create packages
+        run: |
+          conan profile detect
+          conan create . -s compiler.cppstd=11 --build=missing
+          conan create . -s compiler.cppstd=11 -o "pulsenet/*:shared=True" --build=missing
