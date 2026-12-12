@@ -9,6 +9,7 @@
 #include "pulsenet/io_watcher.h"
 #include "pulsenet/timer.h"
 
+#include "detail/log.h"
 #include "detail/loop_impl.h"
 #include "detail/sys.h"
 #include "detail/tcp_impl.h" // AliveFlag
@@ -105,6 +106,7 @@ struct UdpSocket::Impl : detail::LoopResource {
     void flushQueue();
     std::error_code membership(bool join, const IpAddress& group, const IpAddress* source, const Interface& itf);
     void reportError(std::error_code ec) {
+        PULSE_LOG(Warn, "udp", "socket error: %s", ec.message().c_str());
         if (errorCb) errorCb(owner, ec);
     }
 

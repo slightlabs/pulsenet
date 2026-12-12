@@ -3,6 +3,7 @@
 #include "pulsenet/event_loop_thread.h"
 
 #include "detail/sys.h"
+#include "detail/log.h"
 #include "detail/tcp_impl.h"
 
 #include <atomic>
@@ -190,12 +191,19 @@ std::error_code TcpServer::Impl::start() {
 #if defined(PULSE_PLATFORM_POSIX)
     if (reserveFd < 0) reserveFd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
 #endif
+    PULSE_LOG(Info, "server", "listening on %s%s", detail::localEndpoint(fd, ec).toString().c_str(),
+              pool ? " (connections handed to a loop pool)" : "");
     // A connection may already be waiting: edge-triggered registration
     // reports it, but accept on the next iteration either way.
     return std::error_code();
 }
 
 void TcpServer::Impl::stopListening() {
+    if (listenFd != kInvalidHandle) {
+        std::error_code ec;
+        PULSE_LOG(Info, "server", "stopped listening on %s",
+                  detail::localEndpoint(listenFd, ec).toString().c_str());
+    }
     watcher.stop();
     acceptLater.cancel();
     detail::closeSocket(listenFd);
@@ -284,6 +292,8 @@ void TcpServer::Impl::newConnection(NativeHandle fd) {
     }
     TcpConnectionPtr ptr = conn;
     connections[conn->id_] = ptr;
+    PULSE_LOG(Debug, "server", "#%llu accepted from %s", static_cast<unsigned long long>(conn->id_),
+              conn->peer_.toString().c_str());
     if (handOff->acceptCb) {
         detail::AliveGuard guard(alive);
         const bool keep = handOff->acceptCb(ptr);
@@ -328,6 +338,8 @@ void TcpServer::Impl::handOffTo(EventManager& target, NativeHandle fd) {
             HandOff::Entry entry = {conn, &here};
             h->connections[conn->id_] = entry;
         }
+        PULSE_LOG(Debug, "server", "#%llu accepted from %s, on a pool loop",
+                  static_cast<unsigned long long>(conn->id_), conn->peer_.toString().c_str());
         if (h->acceptCb) {
             TcpConnectionPtr ptr = conn;
             const bool keep = h->acceptCb(ptr);
@@ -367,6 +379,7 @@ void TcpServer::Impl::detachHandOff(bool closeConnections) {
 }
 
 void TcpServer::Impl::reportError(std::error_code ec) {
+    PULSE_LOG(Warn, "server", "accept on %s: %s", endpoint.toString().c_str(), ec.message().c_str());
     if (acceptErrorCb) acceptErrorCb(ec);
 }
 

@@ -7,6 +7,7 @@
 #include "pulsenet/byte_view.h"
 #include "pulsenet/error.h"
 #include "pulsenet/function.h"
+#include "pulsenet/log.h"
 #include "pulsenet/event_manager.h"
 #include "pulsenet/event_loop_thread.h"
 #include "pulsenet/timer.h"

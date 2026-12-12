@@ -30,6 +30,7 @@
 #include "pulsenet/byte_view.h"
 #include "pulsenet/config.h"
 #include "pulsenet/error.h"
+#include "pulsenet/log.h"
 #include "pulsenet/tcp_connection.h"
 
 #include <cstddef>
@@ -146,6 +147,9 @@ struct FramedHandler {
             if (conn->state() == TcpState::Disconnected || conn->readPaused()) return;
         }
         if (ec) {
+            if (logEnabled(LogLevel::Warn))
+                logf(LogLevel::Warn, "codec", "#%llu %s: %s", static_cast<unsigned long long>(conn->id()),
+                     conn->peerEndpoint().toString().c_str(), ec.message().c_str());
             in.retrieveAll(); // the rest cannot be framed
             if (hasErrorHandler) {
                 onError(conn, ec);

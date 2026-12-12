@@ -6,12 +6,27 @@
 // With threads = 0 everything runs on one thread. Otherwise the main loop
 // accepts and hands each connection to a pool of I/O threads (TS-07); the
 // callbacks then run on those threads.
+//
+// Set PULSE_LOG to trace, debug, info, warn or error to see the library's
+// log records on stderr, e.g.  PULSE_LOG=debug echo_server 9000 4
 #include "pulsenet/pulsenet.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+
+static void logFromEnvironment() {
+    const char* want = std::getenv("PULSE_LOG");
+    if (want == nullptr) return;
+    const pulse::LogLevel levels[] = {pulse::LogLevel::Trace, pulse::LogLevel::Debug, pulse::LogLevel::Info,
+                                      pulse::LogLevel::Warn, pulse::LogLevel::Error};
+    for (std::size_t i = 0; i < sizeof levels / sizeof levels[0]; ++i)
+        if (std::strcmp(want, pulse::logLevelName(levels[i])) == 0)
+            pulse::setLogSink(pulse::stderrLogSink(), levels[i]);
+}
 
 int main(int argc, char** argv) {
+    logFromEnvironment();
     const std::uint16_t port = static_cast<std::uint16_t>(argc > 1 ? std::atoi(argv[1]) : 9000);
     const int threads = argc > 2 ? std::atoi(argv[2]) : 0;
 

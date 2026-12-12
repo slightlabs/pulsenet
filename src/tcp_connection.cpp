@@ -2,6 +2,7 @@
 
 #include "pulsenet/error.h"
 
+#include "detail/log.h"
 #include "detail/sys.h"
 
 #include <atomic>
@@ -146,6 +147,8 @@ void TcpConnectionImpl::handleRead(bool untilBlocked) {
             }
             total += got;
             bytesReceived_ += got;
+            PULSE_LOG(Trace, "tcp", "#%llu read %llu bytes", static_cast<unsigned long long>(id_),
+                      static_cast<unsigned long long>(got));
             if (idleTimer_) touch();
 
             TcpDataCallback& cb = dataCallback();
@@ -261,6 +264,8 @@ std::error_code TcpConnectionImpl::sendParts(const ByteView* parts, std::size_t 
         } else {
             written = static_cast<std::size_t>(w);
             bytesSent_ += written;
+            PULSE_LOG(Trace, "tcp", "#%llu wrote %llu of %llu bytes", static_cast<unsigned long long>(id_),
+                      static_cast<unsigned long long>(written), static_cast<unsigned long long>(total));
             if (idleTimer_) touch();
         }
     }
@@ -336,6 +341,8 @@ bool TcpConnectionImpl::flush() {
         }
         std::size_t done = static_cast<std::size_t>(w);
         bytesSent_ += done;
+        PULSE_LOG(Trace, "tcp", "#%llu wrote %llu queued bytes", static_cast<unsigned long long>(id_),
+                  static_cast<unsigned long long>(done));
         queued_ -= done;
         if (idleTimer_) touch();
         while (done > 0) {
@@ -401,6 +408,10 @@ void TcpConnectionImpl::closeWithError(std::error_code ec) {
         return;
     }
     TcpConnectionPtr guard = self();
+    PULSE_LOG(Debug, "tcp", "#%llu %s closed%s%s (received %llu, sent %llu bytes)",
+              static_cast<unsigned long long>(id_), peer_.toString().c_str(), ec ? ": " : "",
+              ec ? ec.message().c_str() : "", static_cast<unsigned long long>(bytesReceived_),
+              static_cast<unsigned long long>(bytesSent_));
     state_ = TcpState::Disconnected;
     releaseSocket();
     if (loop_) LoopAccess::impl(*loop_).unlinkResource(this);
@@ -444,6 +455,8 @@ void TcpConnectionImpl::armIdleTimer(Nanos delay) {
         if (timeout <= 0) return;
         const Nanos idle = nowNs() - lastActivity_;
         if (idle >= timeout) {
+            PULSE_LOG(Debug, "tcp", "#%llu idle for %lld ms", static_cast<unsigned long long>(id_),
+                      static_cast<long long>(idle / 1000000));
             closeWithError(make_error_code(error::idle_timeout));
         } else {
             armIdleTimer(timeout - idle);

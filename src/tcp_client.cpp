@@ -1,6 +1,7 @@
 #include "pulsenet/tcp_client.h"
 #include "pulsenet/error.h"
 
+#include "detail/log.h"
 #include "detail/sys.h"
 #include "detail/tcp_impl.h"
 
@@ -132,6 +133,7 @@ void TcpClient::Impl::attempt() {
 
 void TcpClient::Impl::failed(std::error_code ec) {
     connectTimer.cancel();
+    PULSE_LOG(Info, "client", "connect to %s failed: %s", remotes[current].toString().c_str(), ec.message().c_str());
     if (connectErrorCb) {
         detail::AliveGuard guard(alive);
         connectErrorCb(ec);
@@ -157,6 +159,8 @@ void TcpClient::Impl::scheduleRetry() {
     const double grown = static_cast<double>(delay.count()) * std::max(1.0, options.reconnect.multiplier);
     delay = std::chrono::milliseconds(static_cast<long long>(
         std::min(grown, static_cast<double>(options.reconnect.maxDelay.count()))));
+    PULSE_LOG(Info, "client", "reconnecting in %lld ms (to %s)", static_cast<long long>(ms),
+              remotes[next].toString().c_str());
     retryTimer.startAfter(std::chrono::milliseconds(static_cast<long long>(ms)), [this] {
         if (wantConnected && !conn) attempt();
     });

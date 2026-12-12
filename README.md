@@ -10,7 +10,7 @@ Installed names use **pulsenet** (`#include <pulsenet/pulsenet.h>`, `-lpulsenet`
 
 Documentation: [API reference, spec, perf report and coverage](https://slightlabs.github.io/pulsenet/) (built from `main` by the Pages workflow). In the repository: [requirements](docs/requirements.md) and [performance](docs/perf.md).
 
-**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. `bench_perf` measures TCP and UDP latency and throughput; it fills a 1 Gbit/s link with one connection (see [performance](docs/perf.md)). Line coverage is about 95% on Linux. Not yet done: logging hooks.
+**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. `bench_perf` measures TCP and UDP latency and throughput; it fills a 1 Gbit/s link with one connection (see [performance](docs/perf.md)). Line coverage is about 95% on Linux.
 
 ## Example
 
@@ -53,6 +53,7 @@ The main classes:
 | `TcpServer`, `TcpClient`, `TcpConnection` | TCP with back-pressure, half-close, idle timeout, keep-alive, reconnect with back-off |
 | `EventLoopThread`, `EventLoopThreadPool` | Loops on their own threads; a `TcpServer` can hand accepted connections to a pool round robin |
 | `LengthPrefixCodec`, `DelimiterCodec`, `FixedSizeCodec`, `framed()` | Message framing over TCP: 1/2/4/8-byte length prefixes in either byte order, delimiters and text lines, fixed-size records |
+| `setLogSink()`, `LogLevel`, `logf()` | Optional logging through your own sink; off by default |
 | `UdpSocket` | Datagrams with `recvmmsg`/`sendmmsg` batching, broadcast, multicast (any-source and source-specific) |
 | `Endpoint`, `IpAddress`, `Interface`, `Buffer` | Addressing and byte buffers |
 
@@ -81,6 +82,16 @@ server.onData(pulse::framed(codec, [codec](const pulse::TcpConnectionPtr& c, pul
 ```
 
 A malformed stream (a frame over `maxFrameSize`, say) aborts the connection, or calls an error handler given as a third argument. `examples/line_server.cpp` serves text lines with `DelimiterCodec::lines()`.
+
+The library logs nothing until you install a sink, which receives records at the level you choose and above (trace, debug, info, warn, error):
+
+```cpp
+pulse::setLogSink(pulse::stderrLogSink(), pulse::LogLevel::Info);   // or your own logger:
+pulse::setLogSink([](const pulse::LogRecord& r) { /* r.level, r.component, r.message, r.length */ },
+                  pulse::LogLevel::Debug);
+```
+
+The sink is called on the logging thread, so it must be thread-safe. `include/pulsenet/log.h` lists what each level reports; `-DPULSE_NO_LOGGING` compiles it all out.
 
 Every handle may be closed or destroyed inside any callback, including its own. Errors are `std::error_code`; compare with `pulse::errc` values for portable checks.
 

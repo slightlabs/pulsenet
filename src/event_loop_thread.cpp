@@ -1,5 +1,7 @@
 #include "pulsenet/event_loop_thread.h"
 
+#include "detail/log.h"
+
 #include <atomic>
 #include <cassert>
 #include <condition_variable>
@@ -34,8 +36,10 @@ struct EventLoopThread::Impl {
                 ready = true;
             }
             cv.notify_all();
+            PULSE_LOG(Debug, "pool", "loop thread started (%s backend)", em.backendName());
             // stop() before run() starts is not lost: run() checks the flag first.
             em.run();
+            PULSE_LOG(Debug, "pool", "loop thread stopping");
             std::lock_guard<std::mutex> lock(mutex);
             loop = nullptr;
             // `em` is destroyed next, on this thread, closing what is left (CC-11).

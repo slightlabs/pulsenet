@@ -1,6 +1,7 @@
 #include "pulsenet/endpoint.h"
 #include "pulsenet/error.h"
 
+#include "detail/log.h"
 #include "detail/sys.h"
 
 #include <cstdio>
@@ -19,7 +20,8 @@ namespace {
 #if PULSE_HAS_EXCEPTIONS
     throw std::system_error(make_error_code(error::invalid_address), text ? text : "(null)");
 #else
-    std::fprintf(stderr, "pulse: invalid address: %s\n", text ? text : "(null)");
+    PULSE_LOG(Error, "endpoint", "invalid address: %s", text ? text : "(null)");
+    if (!detail::haveLogSink()) std::fprintf(stderr, "pulse: invalid address: %s\n", text ? text : "(null)");
     std::abort();
 #endif
 }

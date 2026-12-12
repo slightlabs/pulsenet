@@ -1,4 +1,5 @@
 #include "detail/loop_impl.h"
+#include "detail/log.h"
 
 #include "pulsenet/error.h"
 
@@ -11,10 +12,12 @@ namespace pulse {
 namespace detail {
 
 void fail(std::error_code ec, const char* what) {
+    PULSE_LOG(Error, "loop", "%s: %s", what, ec.message().c_str());
 #if PULSE_HAS_EXCEPTIONS
     throw std::system_error(ec, what);
 #else
-    std::fprintf(stderr, "pulse: %s: %s\n", what, ec.message().c_str());
+    // About to abort: say why even without a sink.
+    if (!haveLogSink()) std::fprintf(stderr, "pulse: %s: %s\n", what, ec.message().c_str());
     std::abort();
 #endif
 }
@@ -153,6 +156,20 @@ bool EventManager::Impl::hasWork() const {
 }
 
 void EventManager::Impl::handleException(std::exception_ptr ep) {
+#if PULSE_HAS_EXCEPTIONS && !defined(PULSE_NO_LOGGING)
+    // CC-08: log it, then pass it on.
+    if (logEnabled(LogLevel::Error)) {
+        try {
+            std::rethrow_exception(ep);
+        } catch (const std::exception& e) {
+            detail::logText(LogLevel::Error, "loop", "exception escaped a callback: %s%s", e.what(),
+                            exceptionHandler ? "" : " (no handler set: terminating)");
+        } catch (...) {
+            detail::logText(LogLevel::Error, "loop", "non-standard exception escaped a callback%s",
+                            exceptionHandler ? "" : " (no handler set: terminating)");
+        }
+    }
+#endif
     if (!exceptionHandler) std::terminate();
 #if PULSE_HAS_EXCEPTIONS
     try {
