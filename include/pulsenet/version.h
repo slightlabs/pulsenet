@@ -1,7 +1,6 @@
 // Pulse version. This file is the single source of the version number:
 // the Makefile and conanfile.py both read it.
-#ifndef PULSE_VERSION_H
-#define PULSE_VERSION_H
+#pragma once
 
 #include "pulsenet/config.h"
 
@@ -17,5 +16,3 @@ namespace pulse {
 PULSE_API const char* version() noexcept;
 
 } // namespace pulse
-
-#endif // PULSE_VERSION_H

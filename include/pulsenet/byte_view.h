@@ -1,7 +1,6 @@
 // Non-owning view of a byte range: the C++11 stand-in for std::string_view
 // and std::span<const std::byte>.
-#ifndef PULSE_BYTE_VIEW_H
-#define PULSE_BYTE_VIEW_H
+#pragma once
 
 #include "pulsenet/config.h"
 
@@ -64,5 +63,3 @@ inline bool operator==(ByteView a, ByteView b) noexcept {
 inline bool operator!=(ByteView a, ByteView b) noexcept { return !(a == b); }
 
 } // namespace pulse
-
-#endif // PULSE_BYTE_VIEW_H

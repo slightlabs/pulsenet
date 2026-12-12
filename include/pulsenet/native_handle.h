@@ -1,6 +1,5 @@
 // Native socket handle type, without pulling in platform headers (PL-01).
-#ifndef PULSE_NATIVE_HANDLE_H
-#define PULSE_NATIVE_HANDLE_H
+#pragma once
 
 #include "pulsenet/config.h"
 
@@ -18,5 +17,3 @@ const NativeHandle kInvalidHandle = -1;
 #endif
 
 } // namespace pulse
-
-#endif // PULSE_NATIVE_HANDLE_H

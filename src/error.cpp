@@ -52,6 +52,8 @@ public:
         case error::message_truncated: return "datagram truncated";
         case error::connect_timeout: return "connect timed out";
         case error::send_queue_full: return "send queue full";
+        case error::no_event_manager: return "the EventManager has been destroyed";
+        case error::already_started: return "already started";
         }
         return "unknown pulse error";
     }

@@ -87,8 +87,9 @@ APP_CXXFLAGS     = $(BASE_CXXFLAGS) -DPULSE_STATIC $(CPPFLAGS) $(CXXFLAGS)
 
 # Test framework headers, as a system include so its warnings never fail -Werror.
 # Conan sets DOCTEST_INCLUDE; without Conan: make test DOCTEST_INCLUDE=/path/to/include
+# USE_STD_HEADERS lets doctest print standard types (error_code, thread::id).
 ifneq ($(DOCTEST_INCLUDE),)
-$(TEST_OBJS): APP_CXXFLAGS += $(call sysinclude,$(DOCTEST_INCLUDE))
+$(TEST_OBJS): APP_CXXFLAGS += $(call sysinclude,$(DOCTEST_INCLUDE)) -DDOCTEST_CONFIG_USE_STD_HEADERS
 endif
 
 # ---- Targets ---------------------------------------------------------------

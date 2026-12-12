@@ -13,8 +13,7 @@
 //
 //                 This matches ECONNRESET on POSIX and WSAECONNRESET on
 //                 Windows without relying on the standard library's mapping.
-#ifndef PULSE_ERROR_H
-#define PULSE_ERROR_H
+#pragma once
 
 #include "pulsenet/config.h"
 
@@ -30,6 +29,8 @@ enum class error {
     message_truncated,     // datagram larger than the receive buffer (UD-06)
     connect_timeout,       // TcpClient connect timeout expired (TL-02)
     send_queue_full,       // UDP send queue limit reached (UD-03)
+    no_event_manager,      // the handle's EventManager has been destroyed
+    already_started,       // start() on a handle that is already active
 };
 
 enum class errc {
@@ -59,5 +60,3 @@ namespace std {
 template <> struct is_error_code_enum<pulse::error> : true_type {};
 template <> struct is_error_condition_enum<pulse::errc> : true_type {};
 } // namespace std
-
-#endif // PULSE_ERROR_H

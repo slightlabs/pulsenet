@@ -1,7 +1,6 @@
 // Pulse: platform, compiler and language-level configuration.
 // Every public header includes this file first.
-#ifndef PULSE_CONFIG_H
-#define PULSE_CONFIG_H
+#pragma once
 
 // ---------------------------------------------------------------------------
 // C++ language level. MSVC reports the real level in _MSVC_LANG only.
@@ -75,6 +74,14 @@
 #  define PULSE_UNUSED
 #endif
 
+// Exceptions may be disabled (PF-12); errors are then reported through
+// std::error_code only and fatal setup failures abort.
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#  define PULSE_HAS_EXCEPTIONS 1
+#else
+#  define PULSE_HAS_EXCEPTIONS 0
+#endif
+
 #if defined(__GNUC__)
 #  define PULSE_LIKELY(x) __builtin_expect(!!(x), 1)
 #  define PULSE_UNLIKELY(x) __builtin_expect(!!(x), 0)
@@ -82,5 +89,3 @@
 #  define PULSE_LIKELY(x) (x)
 #  define PULSE_UNLIKELY(x) (x)
 #endif
-
-#endif // PULSE_CONFIG_H
