@@ -1,0 +1,3 @@
+# GCC, including MinGW-w64 GCC on Windows. Override the compiler with CXX=...
+GNU_CXX := g++
+include mk/gnu.mk

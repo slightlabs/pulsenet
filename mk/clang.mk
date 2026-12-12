@@ -1,0 +1,3 @@
+# Clang and Apple Clang. Override the compiler with CXX=...
+GNU_CXX := clang++
+include mk/gnu.mk

@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: pulsenet
+Description: High-performance cross-platform C++ networking library
+Version: @VERSION@
+Libs: -L${libdir} -lpulsenet
+Libs.private: @LIBS_PRIVATE@
+Cflags: -I${includedir}

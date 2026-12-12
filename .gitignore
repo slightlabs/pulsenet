@@ -1,0 +1,17 @@
+# Build output
+/build/
+/test_package/build-*/
+/test_package/test_package
+*.o
+*.obj
+*.d
+
+# Conan
+CMakeUserPresets.json
+conan*.sh
+deactivate_*.sh
+
+# Editors
+.vscode/
+.idea/
+*.swp

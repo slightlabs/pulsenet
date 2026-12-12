@@ -1,0 +1,10 @@
+BasedOnStyle: LLVM
+Standard: c++11
+IndentWidth: 4
+ColumnLimit: 110
+AccessModifierOffset: -4
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: WithoutElse
+IndentPPDirectives: AfterHash
+NamespaceIndentation: None
+PointerAlignment: Left
