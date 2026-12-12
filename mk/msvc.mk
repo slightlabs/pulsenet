@@ -35,10 +35,15 @@ else ifeq ($(BUILD),debug)
   OPT_FLAGS := -Od -Zi -MDd -RTC1
 else ifeq ($(BUILD),asan)
   OPT_FLAGS := -O1 -Zi -MD -fsanitize=address
+else ifeq ($(BUILD),perf)
+  OPT_FLAGS := -O2 -Oi -Ot -Gy -DNDEBUG -MD -GL
 else
-  $(error BUILD '$(BUILD)' is not available with MSVC: use release, debug or asan)
+  $(error BUILD '$(BUILD)' is not available with MSVC: use release, debug, asan or perf)
 endif
 OPT_LDFLAGS :=
+ifeq ($(BUILD),perf)
+  OPT_LDFLAGS += -LTCG -OPT:REF -OPT:ICF
+endif
 
 ifeq ($(LTO),1)
   OPT_FLAGS += -GL

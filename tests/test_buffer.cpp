@@ -100,3 +100,21 @@ TEST_CASE("Buffer copy, move, unwrite and shrink") {
     direct.hasWritten(2);
     CHECK(direct.view() == pulse::ByteView("ab"));
 }
+
+TEST_CASE("Buffer self-assignment and assignment over existing data") {
+    pulse::Buffer a, b;
+    a.append(pulse::ByteView("alpha"));
+    b.append(pulse::ByteView("beta"));
+    pulse::Buffer& ra = a;
+    a = ra; // copy self-assignment
+    CHECK(a.retrieveAllAsString() == "alpha");
+    a.append(pulse::ByteView("gamma"));
+    b = a;  // copy over data
+    CHECK(b.retrieveAllAsString() == "gamma");
+    a = std::move(ra); // move self-assignment keeps the data
+    CHECK(a.readable() == 5);
+    b.append(pulse::ByteView("delta"));
+    b = std::move(a); // move over data
+    CHECK(b.retrieveAllAsString() == "gamma");
+    CHECK(a.readable() == 0);
+}

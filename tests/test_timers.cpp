@@ -173,3 +173,14 @@ TEST_CASE("1000 timers with cancellations fire in deadline order (TM-06)") {
     }
     CHECK(outOfOrder == 0);
 }
+
+TEST_CASE("pulse::Timer reschedule changes the interval; not before start") {
+    pulse::EventManager loop;
+    pulse::Timer t(loop);
+    CHECK_FALSE(t.reschedule(std::chrono::milliseconds(5)));
+    CHECK_FALSE(t.restart());
+    int fired = 0;
+    t.startAfter(std::chrono::seconds(10), [&] { ++fired; });
+    CHECK(t.reschedule(std::chrono::milliseconds(5)));
+    CHECK(testutil::runUntil(loop, [&] { return fired == 1; }, std::chrono::milliseconds(1000)));
+}

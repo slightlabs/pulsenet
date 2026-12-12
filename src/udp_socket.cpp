@@ -29,6 +29,15 @@ namespace pulse {
 
 namespace {
 
+// Only link-local unicast (fe80::/10) and interface- or link-local multicast
+// (ffx1::, ffx2::) carry a scope; a global address must compare equal to its
+// parsed form.
+inline bool needsScope(const unsigned char* a) {
+    if (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) return true;
+    return a[0] == 0xff && ((a[1] & 0x0f) == 1 || (a[1] & 0x0f) == 2);
+}
+
+
 const std::size_t kControlSize = 128; // room for one pktinfo control message
 
 struct Outgoing {
@@ -269,8 +278,8 @@ bool destinationOf(msghdr& msg, IpAddress& out) {
         if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO) {
             in6_pktinfo info;
             std::memcpy(&info, CMSG_DATA(c), sizeof info);
-            out = IpAddress::fromV6Bytes(reinterpret_cast<const unsigned char*>(&info.ipi6_addr),
-                                         static_cast<std::uint32_t>(info.ipi6_ifindex));
+            const unsigned char* a = reinterpret_cast<const unsigned char*>(&info.ipi6_addr);
+            out = IpAddress::fromV6Bytes(a, needsScope(a) ? static_cast<std::uint32_t>(info.ipi6_ifindex) : 0);
             return true;
         }
     }
@@ -400,8 +409,9 @@ void UdpSocket::Impl::handleRead() {
                 } else if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO) {
                     IN6_PKTINFO info;
                     std::memcpy(&info, WSA_CMSG_DATA(c), sizeof info);
-                    destination = IpAddress::fromV6Bytes(reinterpret_cast<const unsigned char*>(&info.ipi6_addr),
-                                                         static_cast<std::uint32_t>(info.ipi6_ifindex));
+                    const unsigned char* a = reinterpret_cast<const unsigned char*>(&info.ipi6_addr);
+                    destination =
+                        IpAddress::fromV6Bytes(a, needsScope(a) ? static_cast<std::uint32_t>(info.ipi6_ifindex) : 0);
                     hasDestination = true;
                 }
             }

@@ -8,7 +8,7 @@
 #   make info                 print the resolved configuration
 #
 # Variables: TOOLCHAIN=gcc|clang|msvc  CXX=...  CXXSTD=c++11|c++14|c++17|c++20
-#            BUILD=release|debug|asan|tsan  LTO=0|1  WERROR=0|1  FPIC=0|1
+#            BUILD=release|debug|asan|tsan|perf|coverage  LTO=0|1  NATIVE=0|1  WERROR=0|1  FPIC=0|1
 #            BUILDDIR=...  PREFIX=...  DESTDIR=...
 # CPPFLAGS, CXXFLAGS, LDFLAGS and LIBS from the environment are honoured,
 # which is how Conan passes its toolchain and dependency flags.
@@ -93,7 +93,7 @@ $(TEST_OBJS): APP_CXXFLAGS += $(call sysinclude,$(DOCTEST_INCLUDE)) -DDOCTEST_CO
 endif
 
 # ---- Targets ---------------------------------------------------------------
-.PHONY: all static shared test examples bench install info clean distclean
+.PHONY: all static shared test examples bench bench-build coverage docs install info clean distclean
 
 all: static shared
 
@@ -114,13 +114,27 @@ check-doctest:
 
 examples: $(EXAMPLE_EXES)
 
-ifeq ($(BENCH_SRCS),)
-bench:
-	@echo "No benchmarks yet: add bench/*.cpp (PF-13)."
-else
+# bench: build and run the loopback suite. bench-build: build only.
+# For numbers, build with BUILD=perf (-O3, LTO, -march=native); see docs/perf.md.
 bench: $(BENCH_EXES)
-	@for b in $(BENCH_EXES); do echo "== $$b"; $$b || exit 1; done
-endif
+	@for b in $(BENCH_EXES); do echo "== $$b"; $$b $(BENCH_ARGS) || exit 1; done
+
+bench-build: $(BENCH_EXES)
+
+# Line and branch coverage of src/ and include/ (BUILD=coverage, needs gcovr).
+COVERAGE_DIR ?= $(BUILDDIR)/coverage
+coverage:
+	@if [ "$(BUILD)" != coverage ]; then echo "error: run as: make coverage BUILD=coverage"; exit 1; fi
+	find $(OBJDIR) -name '*.gcda' -delete
+	$(MAKE) test
+	mkdir -p $(COVERAGE_DIR)
+	gcovr -r . --filter 'src/' --filter 'include/' --exclude 'src/backend/kqueue/' --exclude 'src/backend/afd/' \
+	  --exclude-unreachable-branches --exclude-throw-branches $(OBJDIR) \
+	  --html-details $(COVERAGE_DIR)/index.html --txt-summary --xml $(COVERAGE_DIR)/coverage.xml $(GCOVR_ARGS)
+
+# API reference (needs doxygen) into build/docs/api.
+docs:
+	doxygen docs/Doxyfile
 
 # ---- Libraries -------------------------------------------------------------
 $(STATIC_LIB): $(STATIC_OBJS)

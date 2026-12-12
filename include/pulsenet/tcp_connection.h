@@ -124,6 +124,8 @@ public:
     // Each replaces, for this connection only, the callback set on its
     // TcpServer or TcpClient.
     PULSE_API void onData(TcpDataCallback cb);
+    // The send queue is empty again. Never called from inside send(): when
+    // send() writes everything at once, it fires later from the loop.
     PULSE_API void onWriteComplete(TcpConnectionCallback cb);
     PULSE_API void onHighWatermark(TcpHighWatermarkCallback cb);
     // The peer half-closed. Without this callback the connection closes

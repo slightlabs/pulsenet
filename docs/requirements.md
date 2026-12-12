@@ -1,4 +1,4 @@
-# Pulse: C++ networking library requirements
+# Pulse: C++ networking library requirements {#requirements}
 
 Dec 13, 2026
 

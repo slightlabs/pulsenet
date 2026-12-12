@@ -1,0 +1,56 @@
+# Publish the API reference, the spec, the perf report and the coverage
+# report to GitHub Pages from main.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  DOCTEST_VERSION: v2.4.11
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install doxygen and gcovr
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q doxygen graphviz
+          pipx install gcovr
+      - name: Fetch doctest
+        run: |
+          mkdir -p third_party/doctest
+          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - name: API reference
+        run: make docs
+      - name: Coverage report
+        run: make -j4 coverage BUILD=coverage DOCTEST_INCLUDE=$PWD/third_party COVERAGE_DIR=$PWD/build/docs/api/coverage
+      - name: Perf data
+        run: |
+          mkdir -p build/docs/api/perf
+          cp docs/perf/*.json build/docs/api/perf/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/docs/api
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

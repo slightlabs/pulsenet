@@ -84,7 +84,7 @@ public:
     bool peerShutdown_;       // the peer half-closed (read returned 0)
     bool shutdownRequested_;  // half-close once the queue is flushed
     bool writeShutdown_;      // our side is half-closed
-    bool inWriteComplete_;
+    bool writeCompletePending_; // a deferred onWriteComplete is posted
 
     std::unique_ptr<Timer> idleTimer_;
     Nanos lastActivity_;
@@ -99,6 +99,7 @@ public:
     void handleRead(bool untilBlocked);
     void handleWrite();
     void scheduleRead();
+    void scheduleWriteComplete();
     std::error_code sendParts(const ByteView* parts, std::size_t count, std::string* owned);
     void enqueue(const unsigned char* data, std::size_t size);
     // Write queued data until the socket would block; false if the connection closed.

@@ -31,8 +31,19 @@ else ifeq ($(BUILD),asan)
 else ifeq ($(BUILD),tsan)
   OPT_FLAGS := -O1 -g -fsanitize=thread
   OPT_LDFLAGS := -fsanitize=thread
+else ifeq ($(BUILD),perf)
+  # Fully optimised for benchmarks: -O3 and link-time optimisation, tuned for
+  # this CPU unless NATIVE=0 (the binaries then may not run on other CPUs).
+  OPT_FLAGS := -O3 -DNDEBUG -flto -fno-plt
+  OPT_LDFLAGS := -O3 -flto
+  ifneq ($(NATIVE),0)
+    OPT_FLAGS += -march=native
+  endif
+else ifeq ($(BUILD),coverage)
+  OPT_FLAGS := -O0 -g --coverage -fno-inline -fprofile-update=atomic
+  OPT_LDFLAGS := --coverage
 else
-  $(error Unknown BUILD '$(BUILD)': use release, debug, asan or tsan)
+  $(error Unknown BUILD '$(BUILD)': use release, debug, asan, tsan, perf or coverage)
 endif
 
 ifeq ($(LTO),1)

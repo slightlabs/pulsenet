@@ -32,7 +32,7 @@ jobs:
           mkdir -p third_party/doctest
           curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
       - name: Build and test
-        run: make -j4 test examples TOOLCHAIN=${{ matrix.toolchain }} CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE=$PWD/third_party
+        run: make -j4 test examples bench-build TOOLCHAIN=${{ matrix.toolchain }} CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE=$PWD/third_party
 
   macos:
     name: macOS clang ${{ matrix.std }} ${{ matrix.build }}
@@ -50,7 +50,7 @@ jobs:
           mkdir -p third_party/doctest
           curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
       - name: Build and test
-        run: make -j4 test examples CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE=$PWD/third_party
+        run: make -j4 test examples bench-build CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE=$PWD/third_party
 
   windows-mingw:
     name: Windows MinGW-w64 ${{ matrix.std }}
@@ -74,7 +74,7 @@ jobs:
           mkdir -p third_party/doctest
           curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
       - name: Build and test
-        run: make -j4 test examples CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE=$(pwd)/third_party
+        run: make -j4 test examples bench-build CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE=$(pwd)/third_party
 
   windows-msvc:
     name: Windows MSVC ${{ matrix.std }}
@@ -106,8 +106,37 @@ jobs:
       - name: Build and test
         shell: msys2 {0}
         run: |
-          make -j4 test examples TOOLCHAIN=msvc CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
+          make -j4 test examples bench-build TOOLCHAIN=msvc CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
             MSVC_LINK="$(cygpath -u "$MSVC_LINK")" MSVC_LIB="$(cygpath -u "$MSVC_LIB")"
+
+  perf:
+    name: Perf build (-O3, LTO) and loopback suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        # NATIVE=0: runners differ in CPU. Shared runners are noisy, so this
+        # checks that the suite runs; it is not a performance gate.
+        run: make -j4 bench BUILD=perf NATIVE=0 BENCH_ARGS="--duration 1"
+
+  coverage:
+    name: Coverage (gcc, Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch doctest
+        run: |
+          mkdir -p third_party/doctest
+          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - name: Install gcovr
+        run: pipx install gcovr
+      - name: Measure
+        # Fails if line coverage drops below 90%.
+        run: make -j4 coverage BUILD=coverage DOCTEST_INCLUDE=$PWD/third_party GCOVR_ARGS="--fail-under-line 90"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: build/linux-gcc-c++11-coverage/coverage
 
   conan:
     name: Conan package (Linux, static and shared)

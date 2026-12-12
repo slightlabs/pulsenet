@@ -100,3 +100,25 @@ TEST_CASE("Interface lookup by name, index and address (MC-03)") {
     CHECK((ec == pulse::error::interface_not_found));
 }
 #endif
+
+TEST_CASE("IPv6 scope ids: by name, by number, and formatting") {
+    pulse::IpAddress a;
+#if defined(__linux__)
+    REQUIRE(pulse::IpAddress::parse("fe80::1%lo", a));
+    CHECK(a.scopeId() != 0);
+    CHECK(a.toString() == "fe80::1%lo");
+#endif
+    REQUIRE(pulse::IpAddress::parse("fe80::1%4000", a));
+    CHECK(a.scopeId() == 4000u);
+    CHECK(a.toString() == "fe80::1%4000"); // no such interface: the number
+    CHECK_FALSE(pulse::IpAddress::parse("fe80::1%no-such-if0", a));
+    CHECK(pulse::IpAddress("fe80::1%4000") != pulse::IpAddress("fe80::1%4001"));
+    CHECK(pulse::IpAddress("fe80::1%4000") < pulse::IpAddress("fe80::1%4001"));
+}
+
+TEST_CASE("Interface toString") {
+    CHECK(pulse::Interface().toString() == "any");
+    CHECK(pulse::Interface::byName("eth9").toString() == "eth9");
+    CHECK(pulse::Interface::byIndex(7).toString() == "#7");
+    CHECK(pulse::Interface::byAddress(pulse::IpAddress("10.1.2.3")).toString() == "10.1.2.3");
+}

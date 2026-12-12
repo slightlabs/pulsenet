@@ -1,0 +1,31 @@
+# API reference for the public headers: `make docs` writes build/docs/api.
+PROJECT_NAME           = "pulsenet"
+PROJECT_BRIEF          = "Event-driven TCP, UDP and multicast networking for C++11"
+OUTPUT_DIRECTORY       = build/docs
+HTML_OUTPUT            = api
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+INPUT                  = include/pulsenet README.md docs/requirements.md docs/perf.md
+USE_MDFILE_AS_MAINPAGE = README.md
+FILE_PATTERNS          = *.h *.md
+RECURSIVE              = YES
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = YES
+HIDE_UNDOC_MEMBERS     = NO
+EXCLUDE_SYMBOLS        = detail detail::*
+FULL_PATH_NAMES        = YES
+STRIP_FROM_PATH        = include .
+STRIP_FROM_INC_PATH    = include
+MARKDOWN_SUPPORT       = YES
+SOURCE_BROWSER         = YES
+INLINE_SOURCES         = NO
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+PREDEFINED             = PULSE_API= PULSE_HAS_EXCEPTIONS=1
+GENERATE_TREEVIEW      = YES
+DISABLE_INDEX          = NO
+HTML_COLORSTYLE        = LIGHT
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO

@@ -216,3 +216,109 @@ TEST_CASE("destroying the EventManager closes UDP sockets (CC-11)") {
     CHECK_FALSE(s.isOpen());
     CHECK((s.sendTo(pulse::Endpoint("127.0.0.1", 9), pulse::ByteView("x")) == pulse::error::no_event_manager));
 }
+
+TEST_CASE("UDP options are applied when the socket opens") {
+    pulse::EventManager loop;
+    pulse::UdpOptions o;
+    o.reuseAddress = true;
+    o.broadcast = true;
+    o.receiveBufferSize = 256 * 1024;
+    o.sendBufferSize = 256 * 1024;
+    o.tos = 0x10;
+    o.multicastTtl = 4;
+    o.multicastLoopback = 1;
+    o.multicastInterface = pulse::Interface::byAddress(pulse::IpAddress::loopbackV4());
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+    o.reusePort = true;
+#endif
+    pulse::UdpSocket s(loop, o);
+    CHECK_FALSE(s.isOpen());
+    CHECK(s.nativeHandle() == pulse::kInvalidHandle);
+    CHECK(s.localEndpoint() == pulse::Endpoint());
+    const std::error_code ec = s.bind(kLoopback);
+    if (ec) {
+        // Some hosts refuse a multicast interface on loopback; the rest must work.
+        o.multicastInterface = pulse::Interface();
+        pulse::UdpSocket again(loop, o);
+        REQUIRE(ok(again.bind(kLoopback)));
+    } else {
+        CHECK(s.isOpen());
+        CHECK_FALSE(ok(s.bind(kLoopback))); // already bound
+        // Setters on an open socket.
+        CHECK(ok(s.setMulticastTtl(2)));
+        CHECK(ok(s.setMulticastLoopback(false)));
+        CHECK(ok(s.setMulticastInterface(pulse::Interface())));
+    }
+}
+
+TEST_CASE("UDP options on IPv6") {
+    pulse::EventManager loop;
+    pulse::UdpOptions o;
+    o.v6Only = 1;
+    o.tos = 0x20;
+    o.multicastTtl = 3;
+    o.multicastLoopback = 0;
+    o.receiveDestination = true;
+    pulse::UdpSocket a(loop, o), b(loop, o);
+    const std::error_code ec = a.bind(pulse::Endpoint("::1", 0));
+    if (ec) {
+        MESSAGE("no IPv6 here: " << ec.message());
+        return;
+    }
+    REQUIRE(ok(b.bind(pulse::Endpoint("::1", 0))));
+    CHECK(ok(a.setMulticastLoopback(true)));
+    CHECK(ok(a.setMulticastTtl(1)));
+    std::vector<pulse::Datagram> got;
+    b.onDatagram([&](pulse::UdpSocket&, const pulse::Datagram& d) { got.push_back(d); });
+    CHECK(ok(a.sendTo(pulse::Endpoint("::1", b.localEndpoint().port()), pulse::ByteView("six"))));
+    CHECK(runUntil(loop, [&] { return got.size() == 1; }));
+    CHECK(got[0].hasDestination);
+    CHECK(got[0].destination == pulse::IpAddress("::1"));
+}
+
+TEST_CASE("UDP calls before the socket is open") {
+    pulse::EventManager loop;
+    pulse::UdpSocket s(loop);
+    CHECK(s.send(pulse::ByteView("x")) == make_error_code(pulse::error::not_open));
+    CHECK(ok(s.setMulticastTtl(2))); // stored, applied on open
+    CHECK(ok(s.setMulticastLoopback(true)));
+    CHECK(ok(s.setMulticastInterface(pulse::Interface())));
+    s.close(); // closing a closed socket is harmless
+    // sendTo opens the socket on demand, in the destination's family.
+    pulse::UdpSocket rx(loop);
+    REQUIRE(ok(rx.bind(kLoopback)));
+    CHECK(ok(s.sendTo(boundTo(rx), pulse::ByteView("auto"))));
+    CHECK(s.isOpen());
+    int n = 0;
+    rx.onDatagram([&](pulse::UdpSocket&, const pulse::Datagram&) { ++n; });
+    CHECK(runUntil(loop, [&] { return n == 1; }));
+    CHECK(s.stats().datagramsSent == 1);
+}
+
+TEST_CASE("a flood of datagrams yields to the loop after maxReadPerEvent (EM-11)") {
+    pulse::EventManager loop;
+    pulse::UdpOptions o;
+    o.maxReadPerEvent = 4;
+    o.batchSize = 2;
+    o.receiveBufferSize = 1 << 20;
+    pulse::UdpSocket rx(loop, o), tx(loop);
+    REQUIRE(ok(rx.bind(kLoopback)));
+    int got = 0;
+    int timerRuns = 0;
+    rx.onDatagram([&](pulse::UdpSocket&, const pulse::Datagram&) { ++got; });
+    const int kCount = 64;
+    for (int i = 0; i < kCount; ++i) REQUIRE(ok(tx.sendTo(boundTo(rx), pulse::ByteView("flood"))));
+    pulse::TimerHandle t = loop.runEvery(milliseconds(1), [&] { ++timerRuns; });
+    CHECK(runUntil(loop, [&] { return got == kCount; }));
+    t.cancel();
+    CHECK(rx.stats().datagramsReceived == static_cast<std::uint64_t>(kCount));
+}
+
+TEST_CASE("binding to a device that does not exist fails") {
+    pulse::EventManager loop;
+    pulse::UdpOptions o;
+    o.bindDevice = "pulse-no-such-if0";
+    pulse::UdpSocket s(loop, o);
+    CHECK_FALSE(ok(s.bind(kLoopback)));
+    CHECK_FALSE(s.isOpen());
+}

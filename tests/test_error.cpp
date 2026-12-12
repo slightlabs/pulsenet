@@ -2,7 +2,11 @@
 
 #include "pulsenet/error.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <ios>
+#include <string>
+#include <vector>
 #include <system_error>
 
 TEST_CASE("pulse::error converts to std::error_code") {
@@ -38,3 +42,32 @@ TEST_CASE("Winsock errors match portable conditions") {
     CHECK((std::error_code(10060, std::system_category()) == pulse::errc::timed_out));        // WSAETIMEDOUT
 }
 #endif
+
+TEST_CASE("every pulse error and condition has its own message") {
+    std::vector<std::string> seen;
+    for (int v = 1; v <= static_cast<int>(pulse::error::too_many_connections); ++v) {
+        const std::string m = std::error_code(v, pulse::errorCategory()).message();
+        CHECK_FALSE(m.empty());
+        CHECK(std::find(seen.begin(), seen.end(), m) == seen.end());
+        seen.push_back(m);
+    }
+    CHECK(std::error_code(999, pulse::errorCategory()).message() == "unknown pulse error");
+
+    seen.clear();
+    CHECK(std::string(pulse::errcCategory().name()) == "pulsenet.errc");
+    for (int v = 1; v <= static_cast<int>(pulse::errc::not_supported); ++v) {
+        const std::string m = pulse::errcCategory().message(v);
+        CHECK(std::find(seen.begin(), seen.end(), m) == seen.end());
+        seen.push_back(m);
+    }
+    CHECK(pulse::errcCategory().message(999) == "unknown pulse condition");
+}
+
+TEST_CASE("portable conditions: the remaining codes") {
+    CHECK((std::error_code(ECONNABORTED, std::generic_category()) == pulse::errc::connection_aborted));
+    CHECK((std::error_code(EOPNOTSUPP, std::generic_category()) == pulse::errc::not_supported));
+    CHECK((std::error_code(pulse::error::idle_timeout) != pulse::errc::not_supported));
+    CHECK((std::error_code(ENOENT, std::generic_category()) != pulse::errc::connection_reset));
+    // A condition never matches an unrelated category.
+    CHECK_FALSE(pulse::errcCategory().equivalent(std::error_code(1, std::iostream_category()), 1));
+}

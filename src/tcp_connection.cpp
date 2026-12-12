@@ -28,7 +28,7 @@ TcpConnectionImpl::TcpConnectionImpl(EventManager& loop, NativeHandle fd, TcpSta
     : loop_(&loop), id_(nextConnectionId.fetch_add(1, std::memory_order_relaxed)), state_(initial), fd_(fd),
       watcher_(loop), options_(options), input_(4096), frontOffset_(0), queued_(0), shared_(std::move(handlers)),
       owner_(owner), readPaused_(false), readScheduled_(false), peerShutdown_(false), shutdownRequested_(false),
-      writeShutdown_(false), inWriteComplete_(false), lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
+      writeShutdown_(false), writeCompletePending_(false), lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
     LoopAccess::impl(loop).linkResource(this);
 }
 
@@ -190,6 +190,18 @@ void TcpConnectionImpl::scheduleRead() {
     });
 }
 
+void TcpConnectionImpl::scheduleWriteComplete() {
+    if (writeCompletePending_ || loop_ == nullptr) return;
+    writeCompletePending_ = true; // at most one notification in flight
+    std::shared_ptr<TcpConnectionImpl> me = std::static_pointer_cast<TcpConnectionImpl>(self());
+    loop_->post([me] {
+        me->writeCompletePending_ = false;
+        if (me->state_ != TcpState::Connected || me->queued_ != 0) return; // handleWrite() reports it then
+        TcpConnectionCallback& cb = me->writeCompleteCallback();
+        if (cb) cb(me);
+    });
+}
+
 void TcpConnectionImpl::handlePeerShutdown() {
     peerShutdown_ = true;
     TcpConnectionPtr guard = self();
@@ -240,12 +252,8 @@ std::error_code TcpConnectionImpl::sendParts(const ByteView* parts, std::size_t 
         }
     }
     if (written == total) {
-        if (writeCompleteCallback() && !inWriteComplete_) {
-            TcpConnectionPtr guard = self();
-            inWriteComplete_ = true;
-            writeCompleteCallback()(guard);
-            inWriteComplete_ = false;
-        }
+        // Never call back from inside send(): notify from the loop instead.
+        if (writeCompleteCallback()) scheduleWriteComplete();
         return std::error_code();
     }
 
@@ -346,11 +354,7 @@ void TcpConnectionImpl::handleWrite() {
     if (!flush()) return;
     if (queued_ != 0) return;
 
-    if (writeCompleteCallback() && state_ == TcpState::Connected) {
-        inWriteComplete_ = true;
-        writeCompleteCallback()(guard);
-        inWriteComplete_ = false;
-    }
+    if (writeCompleteCallback() && state_ == TcpState::Connected) writeCompleteCallback()(guard);
     if (shutdownRequested_ && queued_ == 0 && state_ != TcpState::Disconnected) shutdownWrite();
 }
 

@@ -8,9 +8,9 @@ High-performance, cross-platform C++ networking library: one event loop per thre
 
 Installed names use **pulsenet** (`#include <pulsenet/pulsenet.h>`, `-lpulsenet`, pkg-config `pulsenet`, Conan package `pulsenet`) so they never collide with PulseAudio's `libpulse` and `include/pulse/`. The C++ namespace is `pulse::`.
 
-Requirements: [docs/requirements.md](docs/requirements.md).
+Documentation: [API reference, spec, perf report and coverage](https://slightlabs.github.io/pulsenet/) (built from `main` by the Pages workflow). In the repository: [requirements](docs/requirements.md) and [performance](docs/perf.md).
 
-**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. Not yet done: loop thread pools with connection hand-off, framing codecs, logging hooks and benchmarks.
+**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. `bench_perf` measures TCP and UDP latency and throughput; it fills a 1 Gbit/s link with one connection (see [performance](docs/perf.md)). Line coverage is about 95% on Linux. Not yet done: loop thread pools with connection hand-off, framing codecs and logging hooks.
 
 ## Example
 
@@ -80,7 +80,7 @@ make install PREFIX=$HOME/.local
 make info                     # show the resolved configuration
 ```
 
-Variables: `TOOLCHAIN` (`gcc`, `clang`, `msvc`), `CXX`, `CXXSTD` (`c++11` to `c++20`), `BUILD` (`release`, `debug`, `asan`, `tsan`), `LTO=1`, `WERROR=0`, `BUILDDIR`, `PREFIX`, `DESTDIR`. Outputs go to `build/<platform>-<toolchain>-<std>-<build>/`.
+Variables: `TOOLCHAIN` (`gcc`, `clang`, `msvc`), `CXX`, `CXXSTD` (`c++11` to `c++20`), `BUILD` (`release`, `debug`, `asan`, `tsan`, `perf`, `coverage`), `LTO=1`, `NATIVE=0`, `WERROR=0`, `BUILDDIR`, `PREFIX`, `DESTDIR`. Outputs go to `build/<platform>-<toolchain>-<std>-<build>/`.
 
 On Windows, run GNU Make from MSYS2 `sh`: with MinGW-w64 GCC (`TOOLCHAIN=gcc`, the default), or with MSVC (`TOOLCHAIN=msvc`) from a Visual Studio developer prompt.
 
@@ -95,6 +95,23 @@ make test
 ```
 
 Or point at any doctest checkout: `make test DOCTEST_INCLUDE=/path/to/doctest`.
+
+Coverage (needs [gcovr](https://gcovr.com)) and the API reference (needs Doxygen):
+
+```sh
+make coverage BUILD=coverage   # HTML report in build/<...>-coverage/coverage/
+make docs                      # build/docs/api/
+```
+
+## Performance
+
+```sh
+make bench BUILD=perf          # -O3, LTO, -march=native; loopback suite
+build/linux-gcc-c++11-perf/bin/bench_perf server                      # on one machine
+build/linux-gcc-c++11-perf/bin/bench_perf client --host <server> --test tcp-latency   # on another
+```
+
+Tests: `tcp-latency`, `tcp-throughput`, `udp-latency`, `udp-throughput`. Methods and results are in [docs/perf.md](docs/perf.md).
 
 ## Conan package
 
