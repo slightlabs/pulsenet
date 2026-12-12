@@ -60,3 +60,7 @@ conan create . -s compiler.cppstd=11 -o "pulsenet/*:shared=True"
 ```
 
 The recipe builds through the Makefile, runs the unit tests (skip with `-c tools.build:skip_test=True`), and `test_package/` links a small Make-based consumer against the result.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

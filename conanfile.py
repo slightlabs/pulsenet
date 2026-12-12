@@ -21,7 +21,7 @@ required_conan_version = ">=1.60.0"
 class PulseConan(ConanFile):
     name = "pulsenet"
     description = "High-performance cross-platform C++ networking library"
-    license = "TBD"
+    license = "MIT"
     topics = ("networking", "tcp", "udp", "multicast", "event-loop")
     package_type = "library"
     settings = "os", "arch", "compiler", "build_type"
