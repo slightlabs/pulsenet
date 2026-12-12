@@ -137,6 +137,12 @@ std::error_code UdpSocket::Impl::applyOptions() {
     const bool v4 = family == IpAddress::Family::V4;
     std::error_code ec;
     if (options.reuseAddress && (ec = detail::setOption(fd, SOL_SOCKET, SO_REUSEADDR, 1))) return ec;
+#if defined(PULSE_PLATFORM_MACOS) || defined(PULSE_PLATFORM_FREEBSD)
+    // On BSD, SO_REUSEADDR lets several sockets share a port only when they
+    // bind a multicast address; for wildcard binds SO_REUSEPORT is needed.
+    // Set both so reuseAddress means the same on every platform (MC-04, PL-05).
+    if (options.reuseAddress && (ec = detail::setOption(fd, SOL_SOCKET, SO_REUSEPORT, 1))) return ec;
+#endif
     if (options.reusePort) {
 #if defined(SO_REUSEPORT)
         if ((ec = detail::setOption(fd, SOL_SOCKET, SO_REUSEPORT, 1))) return ec;
@@ -354,10 +360,14 @@ void UdpSocket::Impl::handleRead() {
                 if (!guard.alive || fd == kInvalidHandle) return;
             }
         }
+#  if PULSE_HAVE_MMSG
         if (static_cast<std::size_t>(received) < batch) { // drained
             watcher.rearm(IoEvents::Readable);
             return;
         }
+#  endif
+        // Without recvmmsg each call returns one datagram: read on until
+        // EAGAIN, since an edge-triggered backend will not report the rest.
 #else
         // Windows: one datagram per call; truncation is WSAEMSGSIZE.
         (void)batch;

@@ -43,7 +43,7 @@ struct UdpOptions {
           sendPolicy(UdpSendPolicy::Queue), sendQueueLimit(1024 * 1024), receiveDestination(false),
           multicastTtl(-1), multicastLoopback(-1) {}
 
-    bool reuseAddress;          // SO_REUSEADDR: several sockets on one group and port (MC-04)
+    bool reuseAddress;          // several sockets on one group and port (MC-04); also sets SO_REUSEPORT on BSD/macOS
     bool reusePort;             // SO_REUSEPORT; not_supported where missing
     bool broadcast;             // SO_BROADCAST
     int v6Only;                 // IPV6_V6ONLY: 1, 0, or -1 for the OS default

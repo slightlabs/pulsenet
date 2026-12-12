@@ -221,8 +221,11 @@ TEST_CASE("abort() resets the connection (TC-04)") {
     pulse::EventManager loop;
     EchoServer echo(loop);
     pulse::TcpClient client(loop, echo.endpoint());
-    client.onConnect([](const pulse::TcpConnectionPtr& c) { c->abort(); });
     client.connect();
+    // Wait until the server holds the connection: some systems (macOS)
+    // drop a connection reset before accept() without reporting it.
+    REQUIRE(runUntil(loop, [&] { return client.connected() && echo.accepted == 1; }));
+    client.connection()->abort();
     CHECK(runUntil(loop, [&] { return echo.closed == 1; }));
     CHECK((echo.lastError == pulse::errc::connection_reset));
 }

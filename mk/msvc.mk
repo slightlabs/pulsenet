@@ -56,6 +56,6 @@ IMPORT_NAME := pulsenet.lib
 
 sysinclude = -external:W0 -external:I$(1)
 compile = $(CXX) $(1) -c $(2) -Fo$(3)
-archive = $(MSVC_LIB) -nologo -OUT:$(1) $(2)
-link_shared = $(MSVC_LINK) -nologo -DLL $(OPT_LDFLAGS) -OUT:$(1) -IMPLIB:$(LIBDIR)/$(IMPORT_NAME) $(2) $(LDFLAGS) $(SYS_LIBS)
-link_exe = $(MSVC_LINK) -nologo $(OPT_LDFLAGS) -OUT:$(1) $(2) $(LDFLAGS) $(LIBS) $(SYS_LIBS)
+archive = "$(MSVC_LIB)" -nologo -OUT:$(1) $(2)
+link_shared = "$(MSVC_LINK)" -nologo -DLL $(OPT_LDFLAGS) -OUT:$(1) -IMPLIB:$(LIBDIR)/$(IMPORT_NAME) $(2) $(LDFLAGS) $(SYS_LIBS)
+link_exe = "$(MSVC_LINK)" -nologo $(OPT_LDFLAGS) -OUT:$(1) $(2) $(LDFLAGS) $(LIBS) $(SYS_LIBS)
