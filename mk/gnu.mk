@@ -26,7 +26,7 @@ else ifeq ($(BUILD),debug)
   OPT_FLAGS := -O0 -g
   OPT_LDFLAGS :=
 else ifeq ($(BUILD),asan)
-  OPT_FLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
+  OPT_FLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
   OPT_LDFLAGS := -fsanitize=address,undefined
 else ifeq ($(BUILD),tsan)
   OPT_FLAGS := -O1 -g -fsanitize=thread

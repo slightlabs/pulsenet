@@ -582,6 +582,17 @@ void UdpSocket::Impl::handleWrite() {
 
 // --- multicast (MC-01..MC-04) --------------------------------------------------------------
 
+namespace {
+// macOS packs group_req/group_source_req to 4 bytes, so their
+// sockaddr_storage members are misaligned: fill an aligned copy, then memcpy.
+void copySockaddr(const Endpoint& ep, sockaddr_storage* field) {
+    sockaddr_storage aligned;
+    std::memset(&aligned, 0, sizeof aligned);
+    detail::toSockaddr(ep, aligned);
+    std::memcpy(static_cast<void*>(field), &aligned, sizeof aligned);
+}
+} // namespace
+
 std::error_code UdpSocket::Impl::membership(bool join, const IpAddress& group, const IpAddress* source,
                                             const Interface& itf) {
     if (!group.isMulticast()) return std::make_error_code(std::errc::invalid_argument);
@@ -597,14 +608,14 @@ std::error_code UdpSocket::Impl::membership(bool join, const IpAddress& group, c
         group_req req;
         std::memset(&req, 0, sizeof req);
         req.gr_interface = index;
-        detail::toSockaddr(Endpoint(group, 0), req.gr_group);
+        copySockaddr(Endpoint(group, 0), &req.gr_group);
         return detail::setOptionRaw(fd, level, join ? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP, &req, sizeof req);
     }
     group_source_req req;
     std::memset(&req, 0, sizeof req);
     req.gsr_interface = index;
-    detail::toSockaddr(Endpoint(group, 0), req.gsr_group);
-    detail::toSockaddr(Endpoint(*source, 0), req.gsr_source);
+    copySockaddr(Endpoint(group, 0), &req.gsr_group);
+    copySockaddr(Endpoint(*source, 0), &req.gsr_source);
     return detail::setOptionRaw(fd, level, join ? MCAST_JOIN_SOURCE_GROUP : MCAST_LEAVE_SOURCE_GROUP, &req,
                                 sizeof req);
 }
