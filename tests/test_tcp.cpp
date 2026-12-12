@@ -302,6 +302,9 @@ TEST_CASE("auto-reconnect with back-off and fail-over (TL-04, TL-05)") {
     client.connect();
     CHECK(runUntil(loop, [&] { return connects == 1; }));
     CHECK(errors >= 1);
+    // The client counts as connected once the handshake completes; wait
+    // until the server has accepted too, or closeAll() finds nothing.
+    REQUIRE(runUntil(loop, [&] { return echo.accepted == 1; }));
 
     // The server drops the connection: the client reconnects.
     echo.server.closeAll();
