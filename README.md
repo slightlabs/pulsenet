@@ -10,7 +10,7 @@ Installed names use **pulsenet** (`#include <pulsenet/pulsenet.h>`, `-lpulsenet`
 
 Requirements: [docs/requirements.md](docs/requirements.md).
 
-**Status:** working on Linux (epoll): event loop, timers, raw descriptor watchers, TCP server/client/connection, UDP and multicast. The kqueue (macOS, FreeBSD) and AFD (Windows) backends are not written yet, so those platforms do not build.
+**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. Not yet done: loop thread pools with connection hand-off, framing codecs, logging hooks and benchmarks.
 
 ## Example
 
