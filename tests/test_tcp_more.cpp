@@ -153,17 +153,22 @@ TEST_CASE("onWriteComplete never runs inside send() and fires once the queue emp
     CHECK(runUntil(loop, [&] { return completions == 1; })); // one notification for both
     CHECK(runUntil(loop, [&] { return p.server.data == "smallagain"; }));
 
-    // A large write that has to wait for the socket reports once, when drained.
+    // A write that has to wait for the socket reports once, when drained.
+    // Keep sending until data queues: some systems (Windows) buffer a lot.
     completions = 0;
     p.peer->pauseRead();
-    const std::string big(8 * 1024 * 1024, 'x');
-    CHECK(ok(p.conn->send(pulse::ByteView(big))));
-    CHECK(p.conn->bytesQueued() > 0);
+    const std::string big(4 * 1024 * 1024, 'x');
+    std::size_t total = 0;
+    for (int i = 0; i < 64 && p.conn->bytesQueued() == 0; ++i) {
+        CHECK(ok(p.conn->send(pulse::ByteView(big))));
+        total += big.size();
+    }
+    REQUIRE(p.conn->bytesQueued() > 0);
     for (int i = 0; i < 5; ++i) loop.runOnce(milliseconds(2));
-    CHECK(completions == 0);
+    CHECK(completions == 0); // notifications posted earlier see a queue and stay quiet
     p.peer->resumeRead();
-    CHECK(runUntil(loop, [&] { return completions == 1 && p.conn->bytesQueued() == 0; }));
-    CHECK(runUntil(loop, [&] { return p.server.data.size() == 10 + big.size(); }));
+    CHECK(runUntil(loop, [&] { return completions == 1 && p.conn->bytesQueued() == 0; }, milliseconds(10000)));
+    CHECK(runUntil(loop, [&] { return p.server.data.size() == 10 + total; }, milliseconds(10000)));
 }
 
 TEST_CASE("a lower high watermark at runtime is reported (TC-07)") {

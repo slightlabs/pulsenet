@@ -423,7 +423,7 @@ void udpLatencyWorker(const Options& o, const pulse::Endpoint& server, int conns
             p->sentAt = nowNs();
             p->socket->send(pulse::ByteView(m));
             std::weak_ptr<std::function<void()> > weak = ping;
-            p->timeout = loop.runAfter(milliseconds(200), [&, p, weak] { // lost: count and go on
+            p->timeout = loop.runAfter(milliseconds(200), [&, weak] { // lost: count and go on
                 ++r.lost;
                 std::shared_ptr<std::function<void()> > again = weak.lock();
                 if (again) (*again)();

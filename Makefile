@@ -125,7 +125,7 @@ bench-build: $(BENCH_EXES)
 COVERAGE_DIR ?= $(BUILDDIR)/coverage
 coverage:
 	@if [ "$(BUILD)" != coverage ]; then echo "error: run as: make coverage BUILD=coverage"; exit 1; fi
-	find $(OBJDIR) -name '*.gcda' -delete
+	if [ -d $(OBJDIR) ]; then find $(OBJDIR) -name '*.gcda' -delete; fi
 	$(MAKE) test
 	mkdir -p $(COVERAGE_DIR)
 	gcovr -r . --filter 'src/' --filter 'include/' --exclude 'src/backend/kqueue/' --exclude 'src/backend/afd/' \
@@ -134,6 +134,7 @@ coverage:
 
 # API reference (needs doxygen) into build/docs/api.
 docs:
+	mkdir -p build/docs
 	doxygen docs/Doxyfile
 
 # ---- Libraries -------------------------------------------------------------
