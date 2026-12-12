@@ -46,7 +46,7 @@ endif
 
 VIS_FLAGS :=
 PIC_FLAG :=
-SYS_LIBS := ws2_32.lib ntdll.lib
+SYS_LIBS := ws2_32.lib ntdll.lib iphlpapi.lib
 
 STATIC_NAME := pulsenet_static.lib
 SHARED_NAME := pulsenet.dll

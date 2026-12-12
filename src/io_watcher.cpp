@@ -7,7 +7,9 @@
 namespace pulse {
 
 namespace {
-const unsigned kInterestMask = IoEvents::Readable | IoEvents::Writable;
+const unsigned kInterestMask = IoEvents::Readable | IoEvents::Writable | IoEvents::EdgeTriggered;
+static_assert(static_cast<unsigned>(IoEvents::EdgeTriggered) == static_cast<unsigned>(detail::kPollEdgeTriggered),
+              "IoEvents and PollFlags must agree");
 }
 
 IoWatcher::IoWatcher(EventManager& loop)

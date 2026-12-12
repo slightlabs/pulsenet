@@ -34,7 +34,7 @@ EventManager::Impl::Impl(EventManager* owner_, const EventManagerOptions& option
       events(static_cast<std::size_t>(options_.maxEventsPerWait > 0 ? options_.maxEventsPerWait : 1)),
       dispatchEvents(nullptr), dispatchCount(0), dispatchIndex(0), currentWatcher(nullptr),
       currentWatcherDestroyed(false), pendingTasks(0), wakePending(false), stopRequested(false),
-      running(false), inIteration(false), watchers(nullptr), activeWatchers(0), ownedTimers(nullptr) {}
+      running(false), inIteration(false), watchers(nullptr), activeWatchers(0), ownedTimers(nullptr), resources(nullptr) {}
 
 bool EventManager::Impl::runIteration(detail::Nanos limit) {
     assert(!inIteration && "EventManager: run() or runOnce() called from inside a callback");
@@ -185,6 +185,33 @@ void EventManager::Impl::forgetPendingEvents(void* context) {
     }
 }
 
+void EventManager::Impl::linkResource(detail::LoopResource* r) {
+    r->prevResource_ = nullptr;
+    r->nextResource_ = resources;
+    if (resources) resources->prevResource_ = r;
+    resources = r;
+    r->linked_ = true;
+}
+
+void EventManager::Impl::unlinkResource(detail::LoopResource* r) {
+    if (!r->linked_) return;
+    if (r->prevResource_) r->prevResource_->nextResource_ = r->nextResource_;
+    else resources = r->nextResource_;
+    if (r->nextResource_) r->nextResource_->prevResource_ = r->prevResource_;
+    r->prevResource_ = r->nextResource_ = nullptr;
+    r->linked_ = false;
+}
+
+// Close every socket-owning object (CC-11). Each call may unlink or destroy
+// any resource, so always restart from the head.
+void EventManager::Impl::closeResources() {
+    while (resources != nullptr) {
+        detail::LoopResource* r = resources;
+        unlinkResource(r);
+        guarded([r] { r->onLoopDestroyed(); });
+    }
+}
+
 // Detach every handle still bound to this loop (CC-11).
 void EventManager::Impl::detachAll() {
     for (IoWatcher* w = watchers; w != nullptr;) {
@@ -273,6 +300,7 @@ EventManager::~EventManager() {
     Impl* im = impl_;
     PULSE_ASSERT_LOOP_THREAD(*im);
 
+    im->closeResources();
     im->detachAll();
     if (tlsCurrent == this) tlsCurrent = nullptr;
     delete im;

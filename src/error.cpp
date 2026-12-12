@@ -54,6 +54,12 @@ public:
         case error::send_queue_full: return "send queue full";
         case error::no_event_manager: return "the EventManager has been destroyed";
         case error::already_started: return "already started";
+        case error::loop_destroyed: return "the EventManager was destroyed";
+        case error::idle_timeout: return "idle timeout";
+        case error::invalid_address: return "invalid address";
+        case error::interface_not_found: return "network interface not found";
+        case error::not_open: return "socket not open";
+        case error::too_many_connections: return "too many connections";
         }
         return "unknown pulse error";
     }
@@ -83,6 +89,7 @@ public:
             switch (static_cast<error>(code.value())) {
             case error::not_supported: return cond == errc::not_supported;
             case error::connect_timeout: return cond == errc::timed_out;
+            case error::idle_timeout: return cond == errc::timed_out;
             default: return false;
             }
         }

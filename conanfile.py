@@ -137,4 +137,4 @@ class PulseConan(ConanFile):
         if self.settings.os in ("Linux", "FreeBSD"):
             self.cpp_info.system_libs = ["pthread"]
         elif self.settings.os == "Windows":
-            self.cpp_info.system_libs = ["ws2_32", "ntdll"]
+            self.cpp_info.system_libs = ["ws2_32", "ntdll", "iphlpapi"]

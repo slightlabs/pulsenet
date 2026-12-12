@@ -46,7 +46,7 @@ VIS_FLAGS := -fvisibility=hidden -fvisibility-inlines-hidden
 ifeq ($(PLATFORM),windows)
   PIC_FLAG :=
   THREAD_FLAGS :=
-  SYS_LIBS := -lws2_32 -lntdll
+  SYS_LIBS := -lws2_32 -lntdll -liphlpapi
 else
   PIC_FLAG := -fPIC
   ifeq ($(PLATFORM),macos)

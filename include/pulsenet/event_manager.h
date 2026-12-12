@@ -23,6 +23,10 @@ class EventManager;
 class Timer;
 class IoWatcher;
 
+namespace detail {
+struct LoopAccess; // library-internal access to EventManager::Impl
+}
+
 typedef Function<void()> Task;
 
 // TM-02. FixedDelay: the next run is `interval` after the previous run.
@@ -74,8 +78,9 @@ public:
     // Binds to the calling thread. Throws std::system_error with
     // pulse::error::loop_already_exists if this thread already has one (EM-01).
     PULSE_API explicit EventManager(const EventManagerOptions& options = EventManagerOptions());
-    // Pending tasks are discarded; live watchers and timers are detached and
-    // become inactive (CC-11).
+    // Pending tasks are discarded. Live TCP connections, servers, clients and
+    // UDP sockets are closed first, each close callback firing once; then
+    // watchers and timers are detached and become inactive (CC-11).
     PULSE_API ~EventManager();
 
     EventManager(const EventManager&) = delete;
@@ -126,6 +131,7 @@ private:
     friend class TimerHandle;
     friend class Timer;
     friend class IoWatcher;
+    friend struct detail::LoopAccess;
 
     Impl* impl_;
 };

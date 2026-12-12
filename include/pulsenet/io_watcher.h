@@ -1,8 +1,8 @@
 // pulse::IoWatcher: readiness callbacks for a raw descriptor (EM-07, EM-08).
 //
 // Use it for pipes, signalfd, serial ports and other descriptors on POSIX;
-// on Windows only sockets can be watched. Readiness is level-triggered: the
-// callback keeps firing while the condition holds. Error and Hangup are
+// on Windows only sockets can be watched. Readiness is level-triggered (the
+// callback keeps firing while the condition holds) unless EdgeTriggered is set. Error and Hangup are
 // always reported, whatever was requested.
 //
 // The watcher may be stopped or destroyed inside any callback, including its
@@ -24,6 +24,10 @@ struct IoEvents {
         Writable = 1u << 1,
         Error = 1u << 2,
         Hangup = 1u << 3,
+        // Interest-only: report each change of readiness once instead of
+        // while it lasts (edge-triggered). Read or write until the call
+        // would block, or the next event may never come.
+        EdgeTriggered = 1u << 16,
     };
 };
 

@@ -28,6 +28,25 @@ namespace pulse {
 namespace detail {
 // Throws std::system_error, or prints and aborts when exceptions are off.
 [[noreturn]] void fail(std::error_code ec, const char* what);
+
+// Something that owns sockets on a loop (connection, server, client, UDP
+// socket). When the EventManager is destroyed first, each resource is
+// closed through onLoopDestroyed() before watchers and timers are detached
+// (CC-11). A resource may destroy itself or others inside that call.
+class LoopResource {
+public:
+    LoopResource() : prevResource_(nullptr), nextResource_(nullptr), linked_(false) {}
+    virtual void onLoopDestroyed() = 0;
+
+protected:
+    virtual ~LoopResource() {}
+
+private:
+    friend struct pulse::EventManager::Impl;
+    LoopResource* prevResource_;
+    LoopResource* nextResource_;
+    bool linked_;
+};
 } // namespace detail
 
 struct EventManager::Impl {
@@ -63,6 +82,7 @@ struct EventManager::Impl {
     IoWatcher* watchers; // every IoWatcher bound to this loop
     std::size_t activeWatchers;
     Timer* ownedTimers;  // every pulse::Timer bound to this loop
+    detail::LoopResource* resources;
 
     Function<void(std::exception_ptr)> exceptionHandler;
 
@@ -93,6 +113,11 @@ struct EventManager::Impl {
     void forgetPendingEvents(void* context);
     void detachAll();
 
+    // Sockets owned by the networking classes
+    void linkResource(detail::LoopResource* r);
+    void unlinkResource(detail::LoopResource* r);
+    void closeResources();
+
     // Owned timers
     void linkTimer(Timer* t);
     void unlinkTimer(Timer* t);
@@ -103,5 +128,11 @@ struct EventManager::Impl {
     bool timerCancel(std::uint32_t index, std::uint32_t generation);
     bool timerRestart(std::uint32_t index, std::uint32_t generation, bool newInterval, detail::Nanos interval);
 };
+
+namespace detail {
+struct LoopAccess {
+    static EventManager::Impl& impl(EventManager& loop) { return *loop.impl_; }
+};
+} // namespace detail
 
 } // namespace pulse

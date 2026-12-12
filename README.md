@@ -10,7 +10,51 @@ Installed names use **pulsenet** (`#include <pulsenet/pulsenet.h>`, `-lpulsenet`
 
 Requirements: [docs/requirements.md](docs/requirements.md).
 
-**Status:** project skeleton. The build, packaging, error handling and `ByteView` exist; the event loop, timers and sockets do not yet.
+**Status:** working on Linux (epoll): event loop, timers, raw descriptor watchers, TCP server/client/connection, UDP and multicast. The kqueue (macOS, FreeBSD) and AFD (Windows) backends are not written yet, so those platforms do not build.
+
+## Example
+
+One thread serving a TCP echo server, a timer and a multicast feed (valid C++11):
+
+```cpp
+#include <pulsenet/pulsenet.h>
+
+int main() {
+    pulse::EventManager loop; // one per thread
+
+    pulse::TcpServer server(loop, pulse::Endpoint("0.0.0.0", 9000));
+    server.onData([](const pulse::TcpConnectionPtr& conn, pulse::Buffer& in) {
+        conn->send(in); // never blocks; queues what the socket cannot take yet
+    });
+    server.start();
+
+    pulse::TimerHandle heartbeat = loop.runEvery(std::chrono::seconds(1), [] { /* ... */ });
+
+    pulse::UdpOptions options;
+    options.reuseAddress = true;
+    pulse::UdpSocket feed(loop, options);
+    feed.bind(pulse::Endpoint("0.0.0.0", 30001));
+    feed.joinGroup(pulse::IpAddress("239.1.1.1"), pulse::Interface::byName("eth0"));
+    feed.onDatagram([](pulse::UdpSocket&, const pulse::Datagram& d) { /* d.data, d.from */ });
+
+    loop.run();
+}
+```
+
+More in `examples/`: `echo_server`, `echo_client` (auto-reconnect) and `multicast_listener`.
+
+The main classes:
+
+| Class | Purpose |
+| --- | --- |
+| `EventManager` | The loop: `run()`, `runOnce()`, `stop()`, `post()` and `dispatch()` from any thread, `runAfter()`/`runEvery()` |
+| `Timer`, `TimerHandle` | Owned restartable timer; handle to a loop timer |
+| `IoWatcher` | Readiness callbacks for your own descriptors (pipes, signalfd, ...) |
+| `TcpServer`, `TcpClient`, `TcpConnection` | TCP with back-pressure, half-close, idle timeout, keep-alive, reconnect with back-off |
+| `UdpSocket` | Datagrams with `recvmmsg`/`sendmmsg` batching, broadcast, multicast (any-source and source-specific) |
+| `Endpoint`, `IpAddress`, `Interface`, `Buffer` | Addressing and byte buffers |
+
+Every handle may be closed or destroyed inside any callback, including its own. Errors are `std::error_code`; compare with `pulse::errc` values for portable checks.
 
 ## Layout
 

@@ -31,6 +31,12 @@ enum class error {
     send_queue_full,       // UDP send queue limit reached (UD-03)
     no_event_manager,      // the handle's EventManager has been destroyed
     already_started,       // start() on a handle that is already active
+    loop_destroyed,        // closed because its EventManager was destroyed (CC-11)
+    idle_timeout,          // TcpConnection idle timeout expired (TC-08)
+    invalid_address,       // text is not a numeric IPv4/IPv6 address or endpoint
+    interface_not_found,   // no network interface matches (MC-03)
+    not_open,              // the socket has not been opened (bound or connected) yet
+    too_many_connections,  // TcpServer connection limit reached (TS-06)
 };
 
 enum class errc {

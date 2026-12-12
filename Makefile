@@ -174,7 +174,7 @@ ifeq ($(PLATFORM),linux)
 else ifeq ($(PLATFORM),freebsd)
   PC_LIBS_PRIVATE := -pthread
 else ifeq ($(PLATFORM),windows)
-  PC_LIBS_PRIVATE := -lws2_32 -lntdll
+  PC_LIBS_PRIVATE := -lws2_32 -lntdll -liphlpapi
 else
   PC_LIBS_PRIVATE :=
 endif
