@@ -60,6 +60,8 @@ public:
         case error::interface_not_found: return "network interface not found";
         case error::not_open: return "socket not open";
         case error::too_many_connections: return "too many connections";
+        case error::frame_too_large: return "frame too large";
+        case error::invalid_frame: return "invalid frame";
         }
         return "unknown pulse error";
     }

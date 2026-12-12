@@ -45,7 +45,7 @@ TEST_CASE("Winsock errors match portable conditions") {
 
 TEST_CASE("every pulse error and condition has its own message") {
     std::vector<std::string> seen;
-    for (int v = 1; v <= static_cast<int>(pulse::error::too_many_connections); ++v) {
+    for (int v = 1; v <= static_cast<int>(pulse::error::invalid_frame); ++v) {
         const std::string m = std::error_code(v, pulse::errorCategory()).message();
         CHECK_FALSE(m.empty());
         CHECK(std::find(seen.begin(), seen.end(), m) == seen.end());

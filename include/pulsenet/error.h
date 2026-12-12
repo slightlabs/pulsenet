@@ -37,6 +37,8 @@ enum class error {
     interface_not_found,   // no network interface matches (MC-03)
     not_open,              // the socket has not been opened (bound or connected) yet
     too_many_connections,  // TcpServer connection limit reached (TS-06)
+    frame_too_large,       // a frame is over the codec's maxFrameSize (CC-05)
+    invalid_frame,         // malformed frame, or a payload the codec cannot frame (CC-05)
 };
 
 enum class errc {

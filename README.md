@@ -10,7 +10,7 @@ Installed names use **pulsenet** (`#include <pulsenet/pulsenet.h>`, `-lpulsenet`
 
 Documentation: [API reference, spec, perf report and coverage](https://slightlabs.github.io/pulsenet/) (built from `main` by the Pages workflow). In the repository: [requirements](docs/requirements.md) and [performance](docs/perf.md).
 
-**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. `bench_perf` measures TCP and UDP latency and throughput; it fills a 1 Gbit/s link with one connection (see [performance](docs/perf.md)). Line coverage is about 95% on Linux. Not yet done: framing codecs and logging hooks.
+**Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. `bench_perf` measures TCP and UDP latency and throughput; it fills a 1 Gbit/s link with one connection (see [performance](docs/perf.md)). Line coverage is about 95% on Linux. Not yet done: logging hooks.
 
 ## Example
 
@@ -52,6 +52,7 @@ The main classes:
 | `IoWatcher` | Readiness callbacks for your own descriptors (pipes, signalfd, ...) |
 | `TcpServer`, `TcpClient`, `TcpConnection` | TCP with back-pressure, half-close, idle timeout, keep-alive, reconnect with back-off |
 | `EventLoopThread`, `EventLoopThreadPool` | Loops on their own threads; a `TcpServer` can hand accepted connections to a pool round robin |
+| `LengthPrefixCodec`, `DelimiterCodec`, `FixedSizeCodec`, `framed()` | Message framing over TCP: 1/2/4/8-byte length prefixes in either byte order, delimiters and text lines, fixed-size records |
 | `UdpSocket` | Datagrams with `recvmmsg`/`sendmmsg` batching, broadcast, multicast (any-source and source-specific) |
 | `Endpoint`, `IpAddress`, `Interface`, `Buffer` | Addressing and byte buffers |
 
@@ -69,6 +70,17 @@ loop.run();
 ```
 
 A connection's callbacks run on its own loop's thread, so with a pool they may run on several threads at once.
+
+TCP delivers a byte stream; a codec turns it into messages. `framed()` makes an `onData` callback that is called once per complete message, however the bytes arrive:
+
+```cpp
+const pulse::LengthPrefixCodec codec;            // 4-byte big-endian length, then the payload
+server.onData(pulse::framed(codec, [codec](const pulse::TcpConnectionPtr& c, pulse::ByteView msg) {
+    codec.send(*c, msg);                         // reply with one framed message
+}));
+```
+
+A malformed stream (a frame over `maxFrameSize`, say) aborts the connection, or calls an error handler given as a third argument. `examples/line_server.cpp` serves text lines with `DelimiterCodec::lines()`.
 
 Every handle may be closed or destroyed inside any callback, including its own. Errors are `std::error_code`; compare with `pulse::errc` values for portable checks.
 

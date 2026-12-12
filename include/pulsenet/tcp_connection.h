@@ -105,6 +105,8 @@ public:
 
     // --- flow control (TC-07) -----------------------------------------------------
     PULSE_API void pauseRead();
+    // Bytes left unconsumed in the input Buffer are offered to onData again
+    // (from the loop, not from inside resumeRead()), then reading continues.
     PULSE_API void resumeRead();
     PULSE_API bool readPaused() const noexcept;
 

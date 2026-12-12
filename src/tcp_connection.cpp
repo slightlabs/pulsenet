@@ -28,7 +28,7 @@ TcpConnectionImpl::TcpConnectionImpl(EventManager& loop, NativeHandle fd, TcpSta
     : loop_(&loop), id_(nextConnectionId.fetch_add(1, std::memory_order_relaxed)), state_(initial), fd_(fd),
       watcher_(loop), options_(options), input_(4096), frontOffset_(0), queued_(0), shared_(std::move(handlers)),
       owner_(owner), readPaused_(false), readScheduled_(false), peerShutdown_(false), shutdownRequested_(false),
-      writeShutdown_(false), writeCompletePending_(false), lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
+      writeShutdown_(false), writeCompletePending_(false), redeliver_(false), lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
     LoopAccess::impl(loop).linkResource(this);
 }
 
@@ -186,8 +186,21 @@ void TcpConnectionImpl::scheduleRead() {
     std::shared_ptr<TcpConnectionImpl> me = std::static_pointer_cast<TcpConnectionImpl>(self());
     loop_->post([me] {
         me->readScheduled_ = false;
+        me->redeliverBuffered();
         me->handleRead(true); // the edge that announced this data is gone
     });
+}
+
+// After resumeRead(): bytes the handler left in the input buffer (it paused
+// part-way, say between two frames) are offered again even if the socket
+// has nothing new, or the peer has already shut down.
+void TcpConnectionImpl::redeliverBuffered() {
+    if (!redeliver_) return;
+    redeliver_ = false;
+    if (state_ == TcpState::Disconnected || state_ == TcpState::Connecting || readPaused_ || input_.empty()) return;
+    TcpConnectionPtr guard = self();
+    TcpDataCallback& cb = dataCallback();
+    if (cb) cb(guard, input_);
 }
 
 void TcpConnectionImpl::scheduleWriteComplete() {
@@ -567,6 +580,7 @@ void TcpConnection::resumeRead() {
     detail::TcpConnectionImpl& c = impl(*this);
     if (!c.readPaused_) return;
     c.readPaused_ = false;
+    if (!c.input_.empty()) c.redeliver_ = true;
     // Data may have arrived while paused without a new edge: look now.
     c.scheduleRead();
 }

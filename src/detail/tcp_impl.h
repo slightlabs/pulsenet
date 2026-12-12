@@ -86,6 +86,7 @@ public:
     bool shutdownRequested_;  // half-close once the queue is flushed
     bool writeShutdown_;      // our side is half-closed
     bool writeCompletePending_; // a deferred onWriteComplete is posted
+    bool redeliver_;            // resumeRead() with bytes left in input_
 
     std::unique_ptr<Timer> idleTimer_;
     Nanos lastActivity_;
@@ -101,6 +102,7 @@ public:
     void handleWrite();
     void scheduleRead();
     void scheduleWriteComplete();
+    void redeliverBuffered();
     std::error_code sendParts(const ByteView* parts, std::size_t count, std::string* owned);
     void enqueue(const unsigned char* data, std::size_t size);
     // Write queued data until the socket would block; false if the connection closed.

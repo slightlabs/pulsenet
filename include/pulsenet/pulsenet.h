@@ -16,4 +16,5 @@
 #include "pulsenet/tcp_connection.h"
 #include "pulsenet/tcp_server.h"
 #include "pulsenet/tcp_client.h"
+#include "pulsenet/codec.h"
 #include "pulsenet/udp_socket.h"
