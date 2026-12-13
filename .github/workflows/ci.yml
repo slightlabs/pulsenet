@@ -20,6 +20,7 @@ jobs:
         include:
           - { toolchain: gcc, std: c++11, build: release }
           - { toolchain: gcc, std: c++14, build: release }
+          - { toolchain: gcc, std: c++17, build: release }
           - { toolchain: gcc, std: c++20, build: release }
           - { toolchain: gcc, std: c++11, build: asan }
           - { toolchain: gcc, std: c++11, build: tsan }
@@ -48,6 +49,7 @@ jobs:
           - { std: c++11, build: release }
           - { std: c++14, build: release }
           - { std: c++17, build: asan }
+          - { std: c++20, build: release }
           - { std: c++11, build: asan, backend: poll }
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        std: [c++11, c++14, c++17]
+        std: [c++11, c++14, c++17, c++20]
     defaults:
       run:
         shell: msys2 {0}
@@ -84,6 +86,7 @@ jobs:
       matrix:
         include:
           - { std: c++14, build: release }
+          - { std: c++17, build: release }
           - { std: c++20, build: release }
           # Debug CRT: heap checks and a leak check around the tests (NF-09).
           - { std: c++14, build: debug }

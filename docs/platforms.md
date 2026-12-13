@@ -25,12 +25,12 @@ each of these (NF-02, BP-11):
 
 | Toolchain | Versions | Standards | Builds |
 | --- | --- | --- | --- |
-| GCC | 4.8.5 (CentOS 7) and the current Ubuntu release | C++11 (4.8.5); 11, 14, 20 | release, ASan, TSan, poll backend, Valgrind, coverage |
+| GCC | 4.8.5 (CentOS 7) and the current Ubuntu release | C++11 (4.8.5); 11, 14, 17, 20 | release, ASan, TSan, poll backend, Valgrind, coverage |
 | Clang | 3.4.2 (CentOS 7) and the current Ubuntu release | C++11 (3.4.2); 11, 14, 17, 20 | release, ASan |
 | GCC and Clang on Linux ARM64 | current | 11, 17 | release, ASan |
-| Apple Clang | current Xcode | 11, 14, 17 | release, ASan, poll backend |
-| MSVC | 2015 (v140 toolset) and the current Visual Studio | 14 (2015); 14, 20 | release; debug CRT heap checks |
-| MinGW-w64 GCC | current MSYS2 | 11, 14, 17 | release |
+| Apple Clang | current Xcode | 11, 14, 17, 20 | release, ASan, poll backend |
+| MSVC | 2015 (v140 toolset) and the current Visual Studio | 14 (2015); 14, 17, 20 | release; debug CRT heap checks |
+| MinGW-w64 GCC | current MSYS2 | 11, 14, 17, 20 | release |
 
 MSVC has no C++11 mode; its oldest is C++14. Visual Studio 2015 needs
 `MSVC_LEGACY=1`, which drops the `-permissive-` and `-Zc:__cplusplus`

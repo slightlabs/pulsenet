@@ -420,13 +420,9 @@ Requirements not yet met, as of Dec 13, 2026. Everything else is implemented and
 
 | ID | Priority | Gap |
 | --- | --- | --- |
-| PF-13 | Must | No comparison benchmarks against Boost.Asio or libevent and no 5% regression gate in CI. |
+| PF-13, BP-10 | Must | No comparison benchmarks against Boost.Asio or libevent (so neither comes from Conan yet) and no 5% regression gate in CI. doctest and Google Benchmark come from Conan. |
 | NF-07 | Must | 1 M small datagrams/s per loop not reached on the hardware at hand: one loop received 0.88 M/s on an Intel N100 with its core 97% busy, 79% of it in the kernel ([performance](perf.md)). UDP GSO/GRO would lower the kernel's per-packet cost. |
-| NF-02 | Must | Oldest compilers (GCC 4.8.5, Clang 3.4, MSVC 2015) not tested; MSVC is tested at C++14 and C++20 only. |
 | NF-06 | Must | Library-added latency not isolated on a modern server; loopback p50 round trip is 22 µs on a 2013 laptop CPU, kernel included. |
-| NF-09 | Must | ASan, UBSan and TSan run in CI; Valgrind and the MSVC debug heap do not. |
-| BP-08, BP-09, BP-11 | Must | CI builds the Conan package with Conan 2 only; Linux CI covers current compilers only; no Linux ARM64. |
-| BP-10 | Must | CI downloads doctest directly; Google Benchmark, Boost.Asio and libevent are not set up. |
 | PL-08 | Must | The IOCP fallback design is written ([docs/iocp-fallback.md](iocp-fallback.md)); CI runs only the current Windows Server image, not every supported Windows release. |
 | TC-08 | Should | The idle timeout closes the connection; there is no notify-only mode. |
 | TL-03 | Should | A client can bind a local address and port, not an interface by name. |

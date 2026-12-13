@@ -197,11 +197,12 @@ TEST_CASE("idle timeout set and cleared at runtime (TC-08)") {
     for (int i = 0; i < 70; ++i) loop.runOnce(milliseconds(10));
     CHECK(p.conn->connected());
 
-    p.conn->setIdleTimeout(milliseconds(60));
-    // Activity pushes the deadline out.
-    for (int i = 0; i < 4; ++i) {
+    p.conn->setIdleTimeout(milliseconds(300));
+    // Activity pushes the deadline out: five ticks span more than one
+    // timeout, each well inside it (slow sanitizer runners need the margin).
+    for (int i = 0; i < 5; ++i) {
         p.peer->send(pulse::ByteView("tick"));
-        const auto until = std::chrono::steady_clock::now() + milliseconds(30);
+        const auto until = std::chrono::steady_clock::now() + milliseconds(75);
         while (std::chrono::steady_clock::now() < until) loop.runOnce(milliseconds(5));
         CHECK(p.conn->connected());
     }
