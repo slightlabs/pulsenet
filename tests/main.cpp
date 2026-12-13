@@ -21,7 +21,7 @@ bool leaksReported = false;
 // The CRT prints its exit-time leak report line by line through this hook.
 // Let each line through to stderr, then end the process with an error once
 // the report is complete: by then main() has returned its own exit code.
-int CRTDECL reportHook(int, char* message, int*) {
+int __cdecl reportHook(int, char* message, int*) {
     if (message == nullptr) return FALSE;
     if (std::strstr(message, "Detected memory leaks") != nullptr) leaksReported = true;
     if (leaksReported && std::strstr(message, "Object dump complete") != nullptr) {

@@ -5,6 +5,7 @@
 #   make test                 build and run the unit tests (needs doctest; see README.md)
 #   make memcheck             the unit tests under Valgrind
 #   make examples | bench
+#   make micro                Google Benchmark microbenchmarks (BENCHMARK_DIR=...)
 #   make install PREFIX=/usr/local DESTDIR=
 #   make info                 print the resolved configuration
 #   make format | format-check | tidy   clang-format and clang-tidy (NF-10)
@@ -67,7 +68,8 @@ HEADERS      := $(wildcard include/pulsenet/*.h) $(wildcard src/detail/*.h)
 STATIC_OBJS := $(LIB_SRCS:%.cpp=$(OBJDIR)/static/%.$(O))
 SHARED_OBJS := $(LIB_SRCS:%.cpp=$(OBJDIR)/shared/%.$(O))
 TEST_OBJS   := $(TEST_SRCS:%.cpp=$(OBJDIR)/app/%.$(O))
-APP_OBJS    := $(TEST_OBJS) $(EXAMPLE_SRCS:%.cpp=$(OBJDIR)/app/%.$(O)) $(BENCH_SRCS:%.cpp=$(OBJDIR)/app/%.$(O))
+APP_OBJS    := $(TEST_OBJS) $(EXAMPLE_SRCS:%.cpp=$(OBJDIR)/app/%.$(O)) $(BENCH_SRCS:%.cpp=$(OBJDIR)/app/%.$(O)) \
+               $(patsubst %.cpp,$(OBJDIR)/app/%.$(O),$(wildcard bench/micro/*.cpp))
 ALL_OBJS    := $(STATIC_OBJS) $(SHARED_OBJS) $(APP_OBJS)
 
 STATIC_LIB   := $(LIBDIR)/$(STATIC_NAME)
@@ -139,6 +141,37 @@ bench: $(BENCH_EXES)
 
 bench-build: $(BENCH_EXES)
 
+# micro: Google Benchmark microbenchmarks (bench/micro). Google Benchmark
+# comes from Conan (bench/conanfile.txt); BENCHMARK_DIR is its package folder,
+# holding include/ and lib/. MICRO_ARGS go to the program, e.g.
+# MICRO_ARGS=--benchmark_filter=Buffer.
+BENCHMARK_DIR ?=
+MICRO_SRCS := $(wildcard bench/micro/*.cpp)
+MICRO_OBJS := $(MICRO_SRCS:%.cpp=$(OBJDIR)/app/%.$(O))
+MICRO_EXE  := $(BINDIR)/bench_micro$(EXE)
+ifeq ($(TOOLCHAIN),msvc)
+  BENCHMARK_LIBS := $(BENCHMARK_DIR)/lib/benchmark.lib shlwapi.lib
+else
+  BENCHMARK_LIBS := -L$(BENCHMARK_DIR)/lib -lbenchmark
+endif
+$(MICRO_OBJS): APP_CXXFLAGS += $(call sysinclude,$(BENCHMARK_DIR)/include) -DBENCHMARK_STATIC_DEFINE
+$(MICRO_OBJS): | check-benchmark
+
+micro: $(MICRO_EXE)
+	$(MICRO_EXE) $(MICRO_ARGS)
+
+micro-build: $(MICRO_EXE)
+
+$(MICRO_EXE): $(MICRO_OBJS) $(STATIC_LIB)
+	@mkdir -p $(@D)
+	$(call link_exe,$@,$^ $(BENCHMARK_LIBS))
+
+.PHONY: micro micro-build check-benchmark
+check-benchmark:
+	@if [ -z "$(BENCHMARK_DIR)" ]; then \
+	  echo "error: micro needs Google Benchmark. Set BENCHMARK_DIR; see bench/conanfile.txt."; \
+	  exit 1; fi
+
 # Line and branch coverage of src/ and include/ (BUILD=coverage, needs gcovr).
 COVERAGE_DIR ?= $(BUILDDIR)/coverage
 coverage:
@@ -155,7 +188,7 @@ coverage:
 CLANG_FORMAT ?= clang-format
 CLANG_TIDY   ?= clang-tidy
 FORMAT_FILES := $(sort $(wildcard include/pulsenet/*.h src/*.cpp src/detail/*.h src/backend/*/*.cpp \
-                  tests/*.cpp tests/*.h examples/*.cpp bench/*.cpp))
+                  tests/*.cpp tests/*.h examples/*.cpp bench/*.cpp bench/micro/*.cpp))
 format:
 	$(CLANG_FORMAT) -i $(FORMAT_FILES)
 format-check:

@@ -135,6 +135,8 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           toolset: "14.0"
+          # Newer SDKs' UCRT headers need a newer compiler.
+          sdk: "10.0.17763.0"
       - name: Locate the MSVC tools
         shell: pwsh
         run: |
@@ -215,6 +217,13 @@ jobs:
         # NATIVE=0: runners differ in CPU. Shared runners are noisy, so this
         # checks that the suite runs; it is not a performance gate.
         run: make -j4 bench BUILD=perf NATIVE=0 BENCH_ARGS="--duration 1"
+      - name: Google Benchmark from Conan (BP-10)
+        run: |
+          pipx run --spec "conan>=2,<3" conan profile detect --exist-ok
+          pipx run --spec "conan>=2,<3" conan install bench --build=missing -s "benchmark/*:compiler.cppstd=17" \
+            --deployer=direct_deploy --deployer-folder=build/conan-bench
+      - name: Microbenchmarks
+        run: make -j4 micro BUILD=perf NATIVE=0 BENCHMARK_DIR=$PWD/build/conan-bench/direct_deploy/benchmark MICRO_ARGS=--benchmark_min_time=0.1s
 
   coverage:
     name: Coverage (gcc, Linux)

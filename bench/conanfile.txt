@@ -1,0 +1,6 @@
+# Benchmark dependencies from ConanCenter (BP-10). The library needs none.
+#   conan install bench --build=missing -s "benchmark/*:compiler.cppstd=17" \
+#     --deployer=direct_deploy --deployer-folder=build/conan-bench
+#   make micro BENCHMARK_DIR=$PWD/build/conan-bench/direct_deploy/benchmark BUILD=perf
+[test_requires]
+benchmark/1.9.4
