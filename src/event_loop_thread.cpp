@@ -103,8 +103,9 @@ struct EventLoopThreadPool::Impl {
     std::atomic<bool> started;
 };
 
-EventLoopThreadPool::EventLoopThreadPool(EventManager& base, std::size_t threads, const EventManagerOptions& options)
-    : impl_(new Impl(base, threads, options)) {}
+EventLoopThreadPool::EventLoopThreadPool(EventManager& baseLoop, std::size_t threads,
+                                         const EventManagerOptions& options)
+    : impl_(new Impl(baseLoop, threads, options)) {}
 
 EventLoopThreadPool::~EventLoopThreadPool() {
     stop();

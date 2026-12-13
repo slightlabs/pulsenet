@@ -76,10 +76,10 @@ class PULSE_API Endpoint {
 public:
     // 0.0.0.0:0
     Endpoint() noexcept : port_(0) {}
-    Endpoint(const IpAddress& address, std::uint16_t port) noexcept : address_(address), port_(port) {}
+    Endpoint(const IpAddress& ip, std::uint16_t portNumber) noexcept : address_(ip), port_(portNumber) {}
     // Numeric address and port; throws like IpAddress(const char*).
-    Endpoint(const char* address, std::uint16_t port);
-    Endpoint(const std::string& address, std::uint16_t port);
+    Endpoint(const char* ip, std::uint16_t portNumber);
+    Endpoint(const std::string& ip, std::uint16_t portNumber);
 
     // Parse "192.0.2.1:80", "[2001:db8::1]:80" or "[fe80::1%eth0]:80".
     static bool parse(const char* text, Endpoint& out) noexcept;
@@ -87,8 +87,8 @@ public:
 
     const IpAddress& address() const noexcept { return address_; }
     std::uint16_t port() const noexcept { return port_; }
-    void setAddress(const IpAddress& address) noexcept { address_ = address; }
-    void setPort(std::uint16_t port) noexcept { port_ = port; }
+    void setAddress(const IpAddress& ip) noexcept { address_ = ip; }
+    void setPort(std::uint16_t portNumber) noexcept { port_ = portNumber; }
 
     bool isV4() const noexcept { return address_.isV4(); }
     bool isV6() const noexcept { return address_.isV6(); }

@@ -42,6 +42,7 @@ bool matchWinsock(int value, errc cond) noexcept {
 
 class ErrorCategory : public std::error_category {
 public:
+    ErrorCategory() {} // const objects need a user-provided constructor (Clang 3.4)
     const char* name() const noexcept override { return "pulsenet"; }
 
     std::string message(int value) const override {
@@ -69,6 +70,7 @@ public:
 
 class ErrcCategory : public std::error_category {
 public:
+    ErrcCategory() {}
     const char* name() const noexcept override { return "pulsenet.errc"; }
 
     std::string message(int value) const override {

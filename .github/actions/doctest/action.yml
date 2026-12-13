@@ -1,0 +1,20 @@
+# doctest from ConanCenter (BP-10), copied to third_party/doctest/doctest.h
+# so every job passes DOCTEST_INCLUDE=$PWD/third_party.
+name: doctest from Conan
+description: Install the test framework through Conan
+inputs:
+  version:
+    description: doctest version
+    default: "2.4.11"
+runs:
+  using: composite
+  steps:
+    - name: Install doctest with Conan
+      shell: bash
+      run: |
+        conan() { pipx run --spec "conan>=2,<3" conan "$@"; }
+        conan profile detect --exist-ok > /dev/null 2>&1 || true
+        conan install --requires=doctest/${{ inputs.version }} --deployer=direct_deploy \
+          --deployer-folder=build/conan-deps > /dev/null
+        mkdir -p third_party/doctest
+        cp build/conan-deps/direct_deploy/doctest/include/doctest/doctest.h third_party/doctest/

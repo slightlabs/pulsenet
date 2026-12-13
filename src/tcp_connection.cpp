@@ -24,15 +24,15 @@ const std::size_t kMaxSpare = 4;
 
 } // namespace
 
-TcpConnectionImpl::TcpConnectionImpl(EventManager& loop, NativeHandle fd, TcpState initial,
+TcpConnectionImpl::TcpConnectionImpl(EventManager& eventManager, NativeHandle fd, TcpState initial,
                                      const TcpConnectionOptions& options, std::shared_ptr<TcpHandlers> handlers,
                                      TcpOwner* owner)
-    : loop_(&loop), id_(nextConnectionId.fetch_add(1, std::memory_order_relaxed)), state_(initial), fd_(fd),
-      watcher_(loop), options_(options), input_(4096), frontOffset_(0), queued_(0), shared_(std::move(handlers)),
-      owner_(owner), readPaused_(false), readScheduled_(false), peerShutdown_(false), shutdownRequested_(false),
-      writeShutdown_(false), writeCompletePending_(false), redeliver_(false), lastActivity_(0), bytesReceived_(0),
-      bytesSent_(0) {
-    LoopAccess::impl(loop).linkResource(this);
+    : loop_(&eventManager), id_(nextConnectionId.fetch_add(1, std::memory_order_relaxed)), state_(initial), fd_(fd),
+      watcher_(eventManager), options_(options), input_(4096), frontOffset_(0), queued_(0),
+      shared_(std::move(handlers)), owner_(owner), readPaused_(false), readScheduled_(false), peerShutdown_(false),
+      shutdownRequested_(false), writeShutdown_(false), writeCompletePending_(false), redeliver_(false),
+      lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
+    LoopAccess::impl(eventManager).linkResource(this);
 }
 
 TcpConnectionImpl::~TcpConnectionImpl() {
@@ -565,10 +565,10 @@ std::error_code TcpConnection::send(Buffer& data) {
 }
 
 void TcpConnection::sendFromAnyThread(std::string data) {
-    EventManager* loop = impl(*this).loop_;
-    if (loop == nullptr) return;
+    EventManager* target = impl(*this).loop_;
+    if (target == nullptr) return;
     TcpConnectionPtr me = shared_from_this();
-    loop->post([me, data]() mutable { (void)me->send(std::move(data)); }); // errors reach onClose
+    target->post([me, data]() mutable { (void)me->send(std::move(data)); }); // errors reach onClose
 }
 
 std::size_t TcpConnection::bytesQueued() const noexcept {
@@ -697,9 +697,9 @@ void TcpConnection::onClose(TcpCloseCallback cb) {
     impl(*this).own_.onClose = std::move(cb);
 }
 
-void TcpConnection::setContext(std::shared_ptr<void> context) {
+void TcpConnection::setContext(std::shared_ptr<void> value) {
     PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
-    impl(*this).context_ = std::move(context);
+    impl(*this).context_ = std::move(value);
 }
 const std::shared_ptr<void>& TcpConnection::context() const noexcept {
     PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);

@@ -28,14 +28,14 @@ IoWatcher::~IoWatcher() {
     im.unlinkWatcher(this);
 }
 
-std::error_code IoWatcher::start(NativeHandle handle, unsigned events, Callback callback) {
+std::error_code IoWatcher::start(NativeHandle fd, unsigned interest, Callback callback) {
     if (loop_ == nullptr) return make_error_code(error::no_event_manager);
     if (active_) return make_error_code(error::already_started);
-    if (handle == kInvalidHandle) return std::make_error_code(std::errc::bad_file_descriptor);
+    if (fd == kInvalidHandle) return std::make_error_code(std::errc::bad_file_descriptor);
 
     EventManager::Impl& im = *loop_->impl_;
     PULSE_ASSERT_LOOP_THREAD(im);
-    std::error_code ec = im.poller->add(handle, events & kInterestMask, this);
+    std::error_code ec = im.poller->add(fd, interest & kInterestMask, this);
     if (ec) return ec;
 
     if (im.currentWatcher == this) {
@@ -45,24 +45,24 @@ std::error_code IoWatcher::start(NativeHandle handle, unsigned events, Callback 
     } else {
         callback_ = std::move(callback);
     }
-    handle_ = handle;
-    events_ = events & kInterestMask;
+    handle_ = fd;
+    events_ = interest & kInterestMask;
     active_ = true;
     ++im.activeWatchers;
     return std::error_code();
 }
 
-std::error_code IoWatcher::modify(unsigned events) {
+std::error_code IoWatcher::modify(unsigned interest) {
     if (loop_ == nullptr) return make_error_code(error::no_event_manager);
     if (!active_) return std::make_error_code(std::errc::invalid_argument);
-    std::error_code ec = loop_->impl_->poller->modify(handle_, events & kInterestMask, this);
-    if (!ec) events_ = events & kInterestMask;
+    std::error_code ec = loop_->impl_->poller->modify(handle_, interest & kInterestMask, this);
+    if (!ec) events_ = interest & kInterestMask;
     return ec;
 }
 
-void IoWatcher::rearm(unsigned events) noexcept {
+void IoWatcher::rearm(unsigned directions) noexcept {
     if (!active_ || loop_ == nullptr) return;
-    loop_->impl_->poller->rearm(handle_, events & (IoEvents::Readable | IoEvents::Writable));
+    loop_->impl_->poller->rearm(handle_, directions & (IoEvents::Readable | IoEvents::Writable));
 }
 
 void IoWatcher::stop() noexcept {

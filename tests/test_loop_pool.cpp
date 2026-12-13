@@ -119,7 +119,7 @@ TEST_CASE("handles created in init are closed when the thread stops (CC-11)") {
     }
     const int after = fired;
     std::this_thread::sleep_for(milliseconds(10));
-    CHECK(fired == after);
+    CHECK(fired.load() == after);
 }
 
 TEST_CASE("EventLoopThreadPool hands out its loops round robin (CC-03)") {
@@ -176,7 +176,7 @@ TEST_CASE("next() from many threads at once") {
             }
         }));
     for (std::size_t i = 0; i < threads.size(); ++i) threads[i].join();
-    for (int k = 0; k < 4; ++k) CHECK(hits[k] == 1000);
+    for (int k = 0; k < 4; ++k) CHECK(hits[k].load() == 1000);
 }
 
 TEST_CASE("TcpServer hands accepted connections to the pool (TS-07)") {
@@ -221,7 +221,7 @@ TEST_CASE("TcpServer hands accepted connections to the pool (TS-07)") {
     // closeAll() reaches connections on every loop.
     server.closeAll();
     CHECK(runUntil(loop, [&] { return clients.closed == kClients && server.connectionCount() == 0; }));
-    CHECK(serverClosed == kClients);
+    CHECK(serverClosed.load() == kClients);
 }
 
 TEST_CASE("hand-off: rejection in onAccept and the connection limit (TS-03, TS-06, TS-07)") {
@@ -262,7 +262,7 @@ TEST_CASE("hand-off: rejection in onAccept and the connection limit (TS-03, TS-0
     Clients fourth(loop, ep, 1);
     CHECK(runUntil(loop, [&] { return limitErrors == 1 && fourth.closed == 1; }));
     CHECK(server.connectionCount() == 3);
-    CHECK(accepted == 4);
+    CHECK(accepted.load() == 4);
 }
 
 TEST_CASE("destroying the server closes handed-off connections on their loops") {

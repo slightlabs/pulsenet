@@ -38,7 +38,7 @@ void writeLength(unsigned char* p, int n, ByteOrder order, std::uint64_t v) {
 // LengthPrefixCodec
 // ---------------------------------------------------------------------------
 
-LengthPrefixCodec::LengthPrefixCodec(const LengthPrefixOptions& options) : options_(options) {
+LengthPrefixCodec::LengthPrefixCodec(const LengthPrefixOptions& settings) : options_(settings) {
     assert(validLengthSize(options_.lengthSize) && "LengthPrefixCodec: lengthSize must be 1, 2, 4 or 8");
     if (!validLengthSize(options_.lengthSize)) options_.lengthSize = 4;
 }
@@ -111,7 +111,8 @@ std::error_code LengthPrefixCodec::send(TcpConnection& conn, ByteView payload) c
 // DelimiterCodec
 // ---------------------------------------------------------------------------
 
-DelimiterCodec::DelimiterCodec(const DelimiterOptions& options) : options_(options), sendDelimiter_(options.delimiter) {
+DelimiterCodec::DelimiterCodec(const DelimiterOptions& settings)
+    : options_(settings), sendDelimiter_(settings.delimiter) {
     assert(!options_.delimiter.empty() && "DelimiterCodec: empty delimiter");
     if (options_.delimiter.empty()) options_.delimiter = sendDelimiter_ = "\n";
 }
@@ -182,8 +183,8 @@ std::error_code DelimiterCodec::send(TcpConnection& conn, ByteView payload) cons
 // FixedSizeCodec
 // ---------------------------------------------------------------------------
 
-FixedSizeCodec::FixedSizeCodec(std::size_t frameSize) : size_(frameSize) {
-    assert(frameSize > 0 && "FixedSizeCodec: frame size must be positive");
+FixedSizeCodec::FixedSizeCodec(std::size_t bytesPerFrame) : size_(bytesPerFrame) {
+    assert(bytesPerFrame > 0 && "FixedSizeCodec: frame size must be positive");
     if (size_ == 0) size_ = 1;
 }
 

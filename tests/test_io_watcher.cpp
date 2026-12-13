@@ -145,11 +145,14 @@ TEST_CASE("restarting a watcher inside its callback swaps the callback afterward
     Pipe p;
     pulse::IoWatcher w(loop);
     int first = 0, second = 0;
-    REQUIRE(testutil::ok(w.start(p.reader, pulse::IoEvents::Readable, [&](unsigned) {
+    // Not inside REQUIRE(...): Clang 3.4 reports the nested CHECK's
+    // variables as shadowing the outer macro's.
+    const std::error_code started = w.start(p.reader, pulse::IoEvents::Readable, [&](unsigned) {
         ++first;
         w.stop();
         CHECK(testutil::ok(w.start(p.reader, pulse::IoEvents::Readable, [&second](unsigned) { ++second; })));
-    })));
+    });
+    REQUIRE(testutil::ok(started));
     p.write1();
     CHECK(runUntil(loop, [&] { return second >= 1; }));
     CHECK(first == 1);

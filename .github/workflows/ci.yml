@@ -8,13 +8,12 @@ on:
   workflow_dispatch:
 
 env:
-  DOCTEST_VERSION: v2.4.11
   PULSE_REQUIRE_MULTICAST: "1" # the multicast test must run, not skip
 
 jobs:
   linux:
-    name: Linux ${{ matrix.toolchain }} ${{ matrix.std }} ${{ matrix.build }} ${{ matrix.backend }}
-    runs-on: ubuntu-latest
+    name: Linux ${{ matrix.arch || 'x64' }} ${{ matrix.toolchain }} ${{ matrix.std }} ${{ matrix.build }} ${{ matrix.backend }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -30,12 +29,12 @@ jobs:
           - { toolchain: clang, std: c++20, build: release }
           # The portable poll() backend (EM-12), with sanitizers.
           - { toolchain: gcc, std: c++11, build: asan, backend: poll }
+          # Linux on ARM64 (NF-01).
+          - { arch: arm64, toolchain: gcc, std: c++11, build: release }
+          - { arch: arm64, toolchain: clang, std: c++17, build: asan }
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch doctest
-        run: |
-          mkdir -p third_party/doctest
-          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - uses: ./.github/actions/doctest
       - name: Build and test
         run: make -j4 test examples bench-build TOOLCHAIN=${{ matrix.toolchain }} CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} ${{ matrix.backend && format('BACKEND={0}', matrix.backend) || '' }} DOCTEST_INCLUDE=$PWD/third_party
 
@@ -52,10 +51,7 @@ jobs:
           - { std: c++11, build: asan, backend: poll }
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch doctest
-        run: |
-          mkdir -p third_party/doctest
-          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - uses: ./.github/actions/doctest
       - name: Build and test
         run: make -j4 test examples bench-build CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} ${{ matrix.backend && format('BACKEND={0}', matrix.backend) || '' }} DOCTEST_INCLUDE=$PWD/third_party
 
@@ -76,20 +72,21 @@ jobs:
           msystem: MINGW64
           update: false
           install: make curl mingw-w64-x86_64-gcc
-      - name: Fetch doctest
-        run: |
-          mkdir -p third_party/doctest
-          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - uses: ./.github/actions/doctest
       - name: Build and test
         run: make -j4 test examples bench-build CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE=$(pwd)/third_party
 
   windows-msvc:
-    name: Windows MSVC ${{ matrix.std }}
+    name: Windows MSVC ${{ matrix.std }} ${{ matrix.build }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        std: [c++14, c++20]
+        include:
+          - { std: c++14, build: release }
+          - { std: c++20, build: release }
+          # Debug CRT: heap checks and a leak check around the tests (NF-09).
+          - { std: c++14, build: debug }
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
@@ -105,15 +102,11 @@ jobs:
           update: false
           path-type: inherit
           install: make curl
-      - name: Fetch doctest
-        shell: msys2 {0}
-        run: |
-          mkdir -p third_party/doctest
-          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - uses: ./.github/actions/doctest
       - name: Build and test
         shell: msys2 {0}
         run: |
-          make -j4 test examples bench-build TOOLCHAIN=msvc CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
+          make -j4 test examples bench-build TOOLCHAIN=msvc CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
             MSVC_LINK="$(cygpath -u "$MSVC_LINK")" MSVC_LIB="$(cygpath -u "$MSVC_LIB")"
 
   lint:
@@ -135,15 +128,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch doctest
-        run: |
-          mkdir -p third_party/doctest
-          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - uses: ./.github/actions/doctest
       - name: Library, examples and benchmark without RTTI or exceptions
         run: make -j4 all examples bench-build BUILDDIR=build/noexc CXXFLAGS="-fno-rtti -fno-exceptions"
       - name: Tests without RTTI
         # The tests themselves use exceptions, so only RTTI is off here.
         run: make -j4 test BUILDDIR=build/nortti CXXFLAGS="-fno-rtti" DOCTEST_INCLUDE=$PWD/third_party
+
+  old-compilers:
+    name: Oldest compilers, ${{ matrix.compiler }} (CentOS 7)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { compiler: GCC 4.8.5, toolchain: gcc }
+          - { compiler: Clang 3.4.2, toolchain: clang }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/doctest
+      - name: Build and test (NF-02)
+        run: docker run --rm -v "$PWD:/src:ro" centos:7 bash /src/ci/old-compilers.sh ${{ matrix.toolchain }}
+
+  valgrind:
+    name: Valgrind (Linux, debug)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/doctest
+      - name: Install Valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Tests under Valgrind (NF-09)
+        run: make -j4 memcheck BUILD=debug DOCTEST_INCLUDE=$PWD/third_party
 
   perf:
     name: Perf build (-O3, LTO) and loopback suite
@@ -160,10 +176,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch doctest
-        run: |
-          mkdir -p third_party/doctest
-          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - uses: ./.github/actions/doctest
       - name: Install gcovr
         run: pipx install gcovr
       - name: Measure
@@ -175,17 +188,31 @@ jobs:
           path: build/linux-gcc-c++11-coverage/coverage
 
   conan:
-    name: Conan package (Linux, static and shared)
+    # The recipe and test_package under both Conan versions (BP-08, BP-09).
+    # The package build runs the tests with doctest from Conan (BP-10).
+    name: Conan ${{ matrix.conan }} package (Linux, static and shared)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        conan: ["1.x", "2.x"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install Conan
-        run: pip install "conan>=2,<3"
-      - name: Create packages
+        run: pip install "${{ matrix.conan == '1.x' && 'conan>=1.60,<2' || 'conan>=2,<3' }}"
+      - name: Create packages (Conan 2)
+        if: matrix.conan == '2.x'
         run: |
           conan profile detect
           conan create . -s compiler.cppstd=11 --build=missing
           conan create . -s compiler.cppstd=11 -o "pulsenet/*:shared=True" --build=missing
+      - name: Create packages (Conan 1)
+        if: matrix.conan == '1.x'
+        run: |
+          conan profile new default --detect
+          conan profile update settings.compiler.libcxx=libstdc++11 default
+          conan create . -s compiler.cppstd=11 --build=missing
+          conan create . -s compiler.cppstd=11 -o pulsenet:shared=True --build=missing

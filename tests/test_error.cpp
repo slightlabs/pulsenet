@@ -69,5 +69,7 @@ TEST_CASE("portable conditions: the remaining codes") {
     CHECK((std::error_code(pulse::error::idle_timeout) != pulse::errc::not_supported));
     CHECK((std::error_code(ENOENT, std::generic_category()) != pulse::errc::connection_reset));
     // A condition never matches an unrelated category.
+#if !defined(__GLIBCXX__) || defined(_GLIBCXX_USE_CXX11_ABI) // libstdc++ before GCC 5 lacks iostream_category
     CHECK_FALSE(pulse::errcCategory().equivalent(std::error_code(1, std::iostream_category()), 1));
+#endif
 }

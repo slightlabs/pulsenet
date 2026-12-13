@@ -18,8 +18,8 @@ class ByteView {
 public:
     constexpr ByteView() noexcept : data_(nullptr), size_(0) {}
 
-    ByteView(const void* data, std::size_t size) noexcept
-        : data_(static_cast<const unsigned char*>(data)), size_(size) {}
+    ByteView(const void* bytes, std::size_t length) noexcept
+        : data_(static_cast<const unsigned char*>(bytes)), size_(length) {}
 
     ByteView(const char* cstr) noexcept // NOLINT: implicit by design
         : data_(reinterpret_cast<const unsigned char*>(cstr)), size_(cstr ? std::strlen(cstr) : 0) {}

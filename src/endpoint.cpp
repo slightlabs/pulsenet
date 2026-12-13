@@ -169,9 +169,9 @@ int IpAddress::compare(const IpAddress& o) const noexcept {
 // Endpoint
 // ---------------------------------------------------------------------------
 
-Endpoint::Endpoint(const char* address, std::uint16_t port) : address_(address), port_(port) {}
+Endpoint::Endpoint(const char* ip, std::uint16_t portNumber) : address_(ip), port_(portNumber) {}
 
-Endpoint::Endpoint(const std::string& address, std::uint16_t port) : address_(address), port_(port) {}
+Endpoint::Endpoint(const std::string& ip, std::uint16_t portNumber) : address_(ip), port_(portNumber) {}
 
 bool Endpoint::parse(const std::string& text, Endpoint& out) noexcept { return parse(text.c_str(), out); }
 
@@ -210,10 +210,10 @@ bool Endpoint::parse(const char* text, Endpoint& out) noexcept {
 }
 
 std::string Endpoint::toString() const {
-    char port[8];
-    std::snprintf(port, sizeof port, "%u", static_cast<unsigned>(port_));
-    if (isV6()) return "[" + address_.toString() + "]:" + port;
-    return address_.toString() + ":" + port;
+    char portText[8];
+    std::snprintf(portText, sizeof portText, "%u", static_cast<unsigned>(port_));
+    if (isV6()) return "[" + address_.toString() + "]:" + portText;
+    return address_.toString() + ":" + portText;
 }
 
 // ---------------------------------------------------------------------------

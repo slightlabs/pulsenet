@@ -3,6 +3,7 @@
 #
 #   make                      static and shared library
 #   make test                 build and run the unit tests (needs doctest; see README.md)
+#   make memcheck             the unit tests under Valgrind
 #   make examples | bench
 #   make install PREFIX=/usr/local DESTDIR=
 #   make info                 print the resolved configuration
@@ -92,6 +93,9 @@ APP_CXXFLAGS     = $(BASE_CXXFLAGS) -DPULSE_STATIC $(CPPFLAGS) $(CXXFLAGS)
 # USE_STD_HEADERS lets doctest print standard types (error_code, thread::id).
 ifneq ($(DOCTEST_INCLUDE),)
 $(TEST_OBJS): APP_CXXFLAGS += $(call sysinclude,$(DOCTEST_INCLUDE)) -DDOCTEST_CONFIG_USE_STD_HEADERS -DPULSE_TEST_BACKEND_$(BACKEND)
+# Extra flags for the tests only, e.g. to silence a warning that doctest's
+# macros raise on an old compiler.
+$(TEST_OBJS): APP_CXXFLAGS += $(TEST_CXXFLAGS)
 ifeq ($(TOOLCHAIN),clang)
 # doctest includes <ciso646>, which libstdc++ 15 flags with #warning at C++20.
 $(TEST_OBJS): APP_CXXFLAGS += -Wno-\#warnings
@@ -99,7 +103,7 @@ endif
 endif
 
 # ---- Targets ---------------------------------------------------------------
-.PHONY: all static shared test examples bench bench-build coverage docs format format-check tidy install info clean distclean
+.PHONY: all static shared test memcheck examples bench bench-build coverage docs format format-check tidy install info clean distclean
 
 all: static shared
 
@@ -109,6 +113,14 @@ shared: $(SHARED_LIB)
 
 test: $(TEST_EXE)
 	$(TEST_EXE) $(TEST_ARGS)
+
+# The tests under Valgrind (NF-09): fails on any memory error or a definite
+# leak. Use BUILD=debug for readable stacks.
+VALGRIND ?= valgrind
+VALGRIND_ARGS ?= --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=definite,indirect \
+                 --show-leak-kinds=definite,indirect --num-callers=30
+memcheck: $(TEST_EXE)
+	$(VALGRIND) $(VALGRIND_ARGS) $(TEST_EXE) $(TEST_ARGS)
 
 $(TEST_OBJS): | check-doctest
 
