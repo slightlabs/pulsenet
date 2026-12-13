@@ -21,10 +21,17 @@ else ifneq ($(filter c++17 gnu++17,$(CXXSTD)),)
 else
   STD_FLAG := -std:c++20
 endif
-STD_FLAG += -Zc:__cplusplus
+
+# MSVC_LEGACY=1 for Visual Studio 2015 (toolset v140), which predates
+# -permissive- and -Zc:__cplusplus.
+MSVC_LEGACY ?= 0
+ifneq ($(MSVC_LEGACY),1)
+  STD_FLAG += -Zc:__cplusplus
+  CONFORMANCE_FLAG := -permissive-
+endif
 
 # The CRT and Winsock "deprecations" flag portable POSIX names; Pulse checks lengths itself.
-WARN_FLAGS := -nologo -EHsc -utf-8 -permissive- -W4 -D_CRT_SECURE_NO_WARNINGS -D_WINSOCK_DEPRECATED_NO_WARNINGS
+WARN_FLAGS := -nologo -EHsc -utf-8 $(CONFORMANCE_FLAG) -W4 -D_CRT_SECURE_NO_WARNINGS -D_WINSOCK_DEPRECATED_NO_WARNINGS
 ifeq ($(WERROR),1)
   WARN_FLAGS += -WX
 endif

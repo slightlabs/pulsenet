@@ -108,6 +108,51 @@ jobs:
         run: |
           make -j4 test examples bench-build TOOLCHAIN=msvc CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
             MSVC_LINK="$(cygpath -u "$MSVC_LINK")" MSVC_LIB="$(cygpath -u "$MSVC_LIB")"
+      - name: Check that the debug heap catches a leak
+        if: matrix.build == 'debug'
+        shell: msys2 {0}
+        run: |
+          if PULSE_TEST_DELIBERATE_LEAK=1 build/windows-msvc-${{ matrix.std }}-debug/bin/pulse_tests.exe -tc="version*" 2>&1 | tee leak.txt; then
+            echo "a deliberate leak went unreported"; exit 1
+          fi
+          grep -q "debug heap: memory still allocated at exit" leak.txt
+
+  windows-msvc2015:
+    # The oldest MSVC the spec names (NF-02): Visual Studio 2015's v140
+    # toolset, added to the image's Visual Studio 2022 for this job.
+    name: Windows MSVC 2015 (v140) c++14
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the v140 toolset
+        shell: pwsh
+        run: |
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+          $vs = & "$installer\vswhere.exe" -latest -property installationPath
+          $p = Start-Process "$installer\vs_installer.exe" -Wait -PassThru -ArgumentList `
+            "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Component.VC.140 --quiet --norestart --nocache"
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { exit $p.ExitCode }
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          toolset: "14.0"
+      - name: Locate the MSVC tools
+        shell: pwsh
+        run: |
+          cl 2>&1 | Select-Object -First 1
+          "MSVC_LINK=$((Get-Command link.exe).Source)" >> $env:GITHUB_ENV
+          "MSVC_LIB=$((Get-Command lib.exe).Source)" >> $env:GITHUB_ENV
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: false
+          path-type: inherit
+          install: make
+      - uses: ./.github/actions/doctest
+      - name: Build and test
+        shell: msys2 {0}
+        run: |
+          make -j4 test examples bench-build TOOLCHAIN=msvc CXXSTD=c++14 MSVC_LEGACY=1 DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
+            MSVC_LINK="$(cygpath -u "$MSVC_LINK")" MSVC_LIB="$(cygpath -u "$MSVC_LIB")"
 
   lint:
     name: clang-format and clang-tidy
