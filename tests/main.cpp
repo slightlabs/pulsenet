@@ -25,9 +25,10 @@ int __cdecl reportHook(int, char* message, int*) {
     if (message == nullptr) return FALSE;
     if (std::strstr(message, "Detected memory leaks") != nullptr) leaksReported = true;
     if (leaksReported && std::strstr(message, "Object dump complete") != nullptr) {
-        std::fputs(message, stderr);
-        std::fputs("debug heap: memory still allocated at exit\n", stderr);
-        std::fflush(stderr);
+        // stdio is closed by now; write to the handle itself.
+        const char text[] = "Object dump complete.\ndebug heap: memory still allocated at exit\n";
+        DWORD written = 0;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, sizeof text - 1, &written, nullptr);
         TerminateProcess(GetCurrentProcess(), 99);
     }
     return FALSE;

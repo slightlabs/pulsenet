@@ -115,7 +115,8 @@ Every handle may be closed or destroyed inside any callback, including its own. 
 | `src/detail/poller.h` | Internal backend interface |
 | `src/backend/{epoll,kqueue,afd,poll}/` | One readiness backend per platform, plus a portable `poll()` fallback |
 | `tests/` | Unit tests (doctest) |
-| `examples/`, `bench/` | Examples and benchmarks |
+| `examples/`, `bench/` | Examples, the loopback suite, and Google Benchmark microbenchmarks (`bench/micro/`) |
+| `ci/` | Scripts CI runs, e.g. the CentOS 7 build with the oldest supported compilers |
 | `mk/` | Platform detection and per-compiler settings |
 | `conanfile.py`, `test_package/` | Conan recipe (Conan 1.60+ and 2) and its consumer test |
 
@@ -132,7 +133,7 @@ make BACKEND=poll test        # POSIX: run the tests on the poll() fallback back
 make format-check tidy        # clang-format and clang-tidy, as CI runs them
 ```
 
-Variables: `TOOLCHAIN` (`gcc`, `clang`, `msvc`), `CXX`, `CXXSTD` (`c++11` to `c++20`), `BUILD` (`release`, `debug`, `asan`, `tsan`, `perf`, `coverage`), `LTO=1`, `NATIVE=0`, `WERROR=0`, `BACKEND=poll`, `BUILDDIR`, `PREFIX`, `DESTDIR`. Outputs go to `build/<platform>-<toolchain>-<std>-<build>/` (with `-poll` appended for the poll backend).
+Variables: `TOOLCHAIN` (`gcc`, `clang`, `msvc`), `CXX`, `CXXSTD` (`c++11` to `c++20`), `BUILD` (`release`, `debug`, `asan`, `tsan`, `perf`, `coverage`), `LTO=1`, `NATIVE=0`, `WERROR=0`, `BACKEND=poll`, `MSVC_LEGACY=1` (Visual Studio 2015), `TEST_CXXFLAGS`, `BUILDDIR`, `PREFIX`, `DESTDIR`. Outputs go to `build/<platform>-<toolchain>-<std>-<build>/` (with `-poll` appended for the poll backend).
 
 On Windows, run GNU Make from MSYS2 `sh`: with MinGW-w64 GCC (`TOOLCHAIN=gcc`, the default), or with MSVC (`TOOLCHAIN=msvc`) from a Visual Studio developer prompt.
 
@@ -147,6 +148,8 @@ make test
 ```
 
 Or point at any doctest checkout: `make test DOCTEST_INCLUDE=/path/to/doctest`.
+
+Memory checks (NF-09): `make memcheck BUILD=debug` runs the tests under Valgrind. An MSVC debug build (`TOOLCHAIN=msvc BUILD=debug`) runs them on the CRT debug heap, which fails the run on heap corruption or on memory still allocated at exit.
 
 Coverage (needs [gcovr](https://gcovr.com)) and the API reference (needs Doxygen):
 
@@ -164,6 +167,14 @@ build/linux-gcc-c++11-perf/bin/bench_perf client --host <server> --test tcp-late
 ```
 
 Tests: `tcp-latency`, `tcp-throughput`, `udp-latency`, `udp-throughput`. Methods and results are in [docs/perf.md](docs/perf.md).
+
+Microbenchmarks of the building blocks (buffers, codecs, timers, task posting) use Google Benchmark, which Conan provides:
+
+```sh
+conan install bench --build=missing -s "benchmark/*:compiler.cppstd=17" \
+  --deployer=direct_deploy --deployer-folder=build/conan-bench
+make micro BUILD=perf BENCHMARK_DIR=$PWD/build/conan-bench/direct_deploy/benchmark
+```
 
 ## Conan package
 
