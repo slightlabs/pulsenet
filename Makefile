@@ -92,6 +92,10 @@ APP_CXXFLAGS     = $(BASE_CXXFLAGS) -DPULSE_STATIC $(CPPFLAGS) $(CXXFLAGS)
 # USE_STD_HEADERS lets doctest print standard types (error_code, thread::id).
 ifneq ($(DOCTEST_INCLUDE),)
 $(TEST_OBJS): APP_CXXFLAGS += $(call sysinclude,$(DOCTEST_INCLUDE)) -DDOCTEST_CONFIG_USE_STD_HEADERS -DPULSE_TEST_BACKEND_$(BACKEND)
+ifeq ($(TOOLCHAIN),clang)
+# doctest includes <ciso646>, which libstdc++ 15 flags with #warning at C++20.
+$(TEST_OBJS): APP_CXXFLAGS += -Wno-\#warnings
+endif
 endif
 
 # ---- Targets ---------------------------------------------------------------

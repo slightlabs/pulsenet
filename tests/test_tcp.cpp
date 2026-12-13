@@ -367,8 +367,11 @@ TEST_CASE("connection limit and rejection in onAccept (TS-03, TS-06)") {
     pulse::TcpClient third(loop, ep);
     bool thirdClosed = false;
     third.onClose([&](const pulse::TcpConnectionPtr&, std::error_code) { thirdClosed = true; });
+    // The rejection can close the socket before the client has seen its
+    // connect complete; it then reports a failed connect instead.
+    third.onConnectError([&](std::error_code) { thirdClosed = true; });
     third.connect();
-    CHECK(runUntil(loop, [&] { return thirdClosed; }));
+    CHECK(runUntil(loop, [&] { return thirdClosed && accepts == 2; }));
     CHECK(accepts == 2);
     CHECK(server.connectionCount() == 0);
 }
