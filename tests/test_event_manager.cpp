@@ -157,8 +157,10 @@ TEST_CASE("exceptions from callbacks reach the handler and the loop continues (C
 
 TEST_CASE("many producers: every post() runs exactly once (PF-04)") {
     pulse::EventManager loop;
-    const int kThreads = 4;
-    const int kPerThread = 20000;
+    // static: MSVC 2015 would need a const local captured explicitly, and
+    // Clang warns about that capture as unneeded.
+    static const int kThreads = 4;
+    static const int kPerThread = 20000;
     long long sum = 0;
     int count = 0;
 

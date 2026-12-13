@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <type_traits>
 #include <utility>
 
 namespace pulse {
@@ -21,8 +23,11 @@ struct SinkSlot {
     std::shared_ptr<LogSink> sink; // replaced whole; callers keep their copy alive
 };
 
+// Never destroyed, since logging may run during exit; built in static
+// storage rather than on the heap, so leak checkers see nothing to report.
 SinkSlot& slot() {
-    static SinkSlot* s = new SinkSlot(); // never destroyed: logging may run during exit
+    static std::aligned_storage<sizeof(SinkSlot), alignof(SinkSlot)>::type storage;
+    static SinkSlot* s = new (&storage) SinkSlot();
     return *s;
 }
 
