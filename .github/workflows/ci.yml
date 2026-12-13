@@ -192,15 +192,15 @@ jobs:
     # The package build runs the tests with doctest from Conan (BP-10).
     name: Conan ${{ matrix.conan }} package (Linux, static and shared)
     runs-on: ubuntu-latest
+    # Conan 1.x stops at the compiler versions it knew in 2024, so it runs
+    # in a container with GCC 14.
+    container: python:3.12
     strategy:
       fail-fast: false
       matrix:
         conan: ["1.x", "2.x"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Install Conan
         run: pip install "${{ matrix.conan == '1.x' && 'conan>=1.60,<2' || 'conan>=2,<3' }}"
       - name: Create packages (Conan 2)

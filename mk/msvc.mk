@@ -32,9 +32,9 @@ endif
 ifeq ($(BUILD),release)
   OPT_FLAGS := -O2 -DNDEBUG -MD
 else ifeq ($(BUILD),debug)
-  OPT_FLAGS := -Od -Zi -MDd -RTC1
+  OPT_FLAGS := -Od -Zi -FS -MDd -RTC1
 else ifeq ($(BUILD),asan)
-  OPT_FLAGS := -O1 -Zi -MD -fsanitize=address
+  OPT_FLAGS := -O1 -Zi -FS -MD -fsanitize=address
 else ifeq ($(BUILD),perf)
   OPT_FLAGS := -O2 -Oi -Ot -Gy -DNDEBUG -MD -GL
 else
