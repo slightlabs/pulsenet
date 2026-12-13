@@ -2,6 +2,7 @@
 #include "pulsenet/error.h"
 
 #include "detail/log.h"
+#include "detail/thread_check.h"
 #include "detail/sys.h"
 #include "detail/tcp_impl.h"
 
@@ -126,7 +127,8 @@ void TcpClient::Impl::attempt() {
     }
     if (options.connectTimeout.count() > 0) {
         connectTimer.startAfter(options.connectTimeout, [this] {
-            if (conn && conn->state_ == TcpState::Connecting) conn->failConnect(make_error_code(error::connect_timeout));
+            if (conn && conn->state_ == TcpState::Connecting)
+                conn->failConnect(make_error_code(error::connect_timeout));
         });
     }
 }
@@ -157,8 +159,8 @@ void TcpClient::Impl::scheduleRetry() {
         ms *= dist(rng);
     }
     const double grown = static_cast<double>(delay.count()) * std::max(1.0, options.reconnect.multiplier);
-    delay = std::chrono::milliseconds(static_cast<long long>(
-        std::min(grown, static_cast<double>(options.reconnect.maxDelay.count()))));
+    delay = std::chrono::milliseconds(
+        static_cast<long long>(std::min(grown, static_cast<double>(options.reconnect.maxDelay.count()))));
     PULSE_LOG(Info, "client", "reconnecting in %lld ms (to %s)", static_cast<long long>(ms),
               remotes[next].toString().c_str());
     retryTimer.startAfter(std::chrono::milliseconds(static_cast<long long>(ms)), [this] {
@@ -187,15 +189,37 @@ TcpClient::TcpClient(EventManager& loop, const std::vector<Endpoint>& remotes, c
 
 TcpClient::~TcpClient() { delete impl_; }
 
-void TcpClient::onConnect(TcpConnectionCallback cb) { impl_->connectCb = std::move(cb); }
-void TcpClient::onConnectError(ErrorCallback cb) { impl_->connectErrorCb = std::move(cb); }
-void TcpClient::onData(TcpDataCallback cb) { impl_->handlers->onData = std::move(cb); }
-void TcpClient::onWriteComplete(TcpConnectionCallback cb) { impl_->handlers->onWriteComplete = std::move(cb); }
-void TcpClient::onHighWatermark(TcpHighWatermarkCallback cb) { impl_->handlers->onHighWatermark = std::move(cb); }
-void TcpClient::onPeerShutdown(TcpConnectionCallback cb) { impl_->handlers->onPeerShutdown = std::move(cb); }
-void TcpClient::onClose(TcpCloseCallback cb) { impl_->handlers->onClose = std::move(cb); }
+void TcpClient::onConnect(TcpConnectionCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->connectCb = std::move(cb);
+}
+void TcpClient::onConnectError(ErrorCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->connectErrorCb = std::move(cb);
+}
+void TcpClient::onData(TcpDataCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onData = std::move(cb);
+}
+void TcpClient::onWriteComplete(TcpConnectionCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onWriteComplete = std::move(cb);
+}
+void TcpClient::onHighWatermark(TcpHighWatermarkCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onHighWatermark = std::move(cb);
+}
+void TcpClient::onPeerShutdown(TcpConnectionCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onPeerShutdown = std::move(cb);
+}
+void TcpClient::onClose(TcpCloseCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onClose = std::move(cb);
+}
 
 void TcpClient::connect() {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     Impl& im = *impl_;
     if (im.loop == nullptr) return;
     im.wantConnected = true;
@@ -205,6 +229,7 @@ void TcpClient::connect() {
 }
 
 void TcpClient::disconnect() {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     Impl& im = *impl_;
     im.wantConnected = false;
     im.retryTimer.cancel();
@@ -219,14 +244,19 @@ void TcpClient::disconnect() {
 }
 
 TcpConnectionPtr TcpClient::connection() const {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     if (impl_->conn && impl_->conn->state_ != TcpState::Connecting) return impl_->conn;
     return TcpConnectionPtr();
 }
 
 bool TcpClient::connected() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     return impl_->conn && impl_->conn->state_ == TcpState::Connected;
 }
 
-Endpoint TcpClient::remoteEndpoint() const { return impl_->remotes[impl_->current]; }
+Endpoint TcpClient::remoteEndpoint() const {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    return impl_->remotes[impl_->current];
+}
 
 } // namespace pulse

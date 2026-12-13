@@ -45,10 +45,10 @@ enum class ByteOrder { BigEndian, LittleEndian };
 
 struct LengthPrefixOptions {
     LengthPrefixOptions()
-        : lengthSize(4), byteOrder(ByteOrder::BigEndian), lengthIncludesHeader(false),
-          maxFrameSize(16u * 1024 * 1024) {}
+        : lengthSize(4), byteOrder(ByteOrder::BigEndian), lengthIncludesHeader(false), maxFrameSize(16u * 1024 * 1024) {
+    }
 
-    int lengthSize;            // 1, 2, 4 or 8 bytes
+    int lengthSize; // 1, 2, 4 or 8 bytes
     ByteOrder byteOrder;
     bool lengthIncludesHeader; // the length counts its own bytes too
     std::size_t maxFrameSize;  // largest payload accepted or sent (frame_too_large)
@@ -76,9 +76,9 @@ private:
 struct DelimiterOptions {
     DelimiterOptions() : delimiter("\n"), maxFrameSize(64 * 1024), stripCarriageReturn(false) {}
 
-    std::string delimiter;     // one or more bytes; not part of the delivered frame
-    std::size_t maxFrameSize;  // largest frame without its delimiter (frame_too_large)
-    bool stripCarriageReturn;  // with "\n": also drop a '\r' before it (CRLF lines)
+    std::string delimiter;    // one or more bytes; not part of the delivered frame
+    std::size_t maxFrameSize; // largest frame without its delimiter (frame_too_large)
+    bool stripCarriageReturn; // with "\n": also drop a '\r' before it (CRLF lines)
 };
 
 class DelimiterCodec {
@@ -122,8 +122,7 @@ private:
 // still buffered are delivered. A malformed stream aborts the connection
 // (onClose sees the reset) unless onError(conn, ec) is given, which is
 // then responsible for closing it.
-template <class Codec, class OnFrame>
-TcpDataCallback framed(const Codec& codec, OnFrame onFrame);
+template <class Codec, class OnFrame> TcpDataCallback framed(const Codec& codec, OnFrame onFrame);
 
 template <class Codec, class OnFrame, class OnError>
 TcpDataCallback framed(const Codec& codec, OnFrame onFrame, OnError onError);
@@ -132,8 +131,7 @@ TcpDataCallback framed(const Codec& codec, OnFrame onFrame, OnError onError);
 
 namespace detail {
 
-template <class Codec, class OnFrame, class OnError>
-struct FramedHandler {
+template <class Codec, class OnFrame, class OnError> struct FramedHandler {
     Codec codec;
     OnFrame onFrame;
     OnError onError;
@@ -166,10 +164,9 @@ struct NoFrameError {
 
 } // namespace detail
 
-template <class Codec, class OnFrame>
-TcpDataCallback framed(const Codec& codec, OnFrame onFrame) {
-    detail::FramedHandler<Codec, OnFrame, detail::NoFrameError> h = {codec, std::move(onFrame),
-                                                                     detail::NoFrameError(), false};
+template <class Codec, class OnFrame> TcpDataCallback framed(const Codec& codec, OnFrame onFrame) {
+    detail::FramedHandler<Codec, OnFrame, detail::NoFrameError> h = {codec, std::move(onFrame), detail::NoFrameError(),
+                                                                     false};
     return TcpDataCallback(std::move(h));
 }
 

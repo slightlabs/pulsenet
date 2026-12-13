@@ -47,8 +47,8 @@ std::int64_t nowNs() {
 
 struct Options {
     Options()
-        : mode("suite"), host("127.0.0.1"), bind("0.0.0.0"), port(9000), threads(1), pool(0), connections(1), duration(5.0),
-          size(0) {}
+        : mode("suite"), host("127.0.0.1"), bind("0.0.0.0"), port(9000), threads(1), pool(0), connections(1),
+          duration(5.0), size(0) {}
     std::string mode;
     std::string test;
     std::string host;
@@ -63,10 +63,9 @@ struct Options {
 };
 
 [[noreturn]] void usage() {
-    std::fprintf(stderr,
-                 "usage: bench_perf [server|client] [--host H] [--bind A] [--port P] [--threads N] [--pool N]\n"
-                 "                  [--connections C] [--duration S] [--size B] [--test T] [--json FILE]\n"
-                 "tests: tcp-latency tcp-throughput udp-latency udp-throughput\n");
+    std::fprintf(stderr, "usage: bench_perf [server|client] [--host H] [--bind A] [--port P] [--threads N] [--pool N]\n"
+                         "                  [--connections C] [--duration S] [--size B] [--test T] [--json FILE]\n"
+                         "tests: tcp-latency tcp-throughput udp-latency udp-throughput\n");
     std::exit(2);
 }
 
@@ -213,7 +212,7 @@ private:
     ServerStats& stats_;
     pulse::TcpServer tcp_;
     pulse::UdpSocket udp_;
-    std::map<pulse::Endpoint, std::pair<std::uint64_t, std::uint64_t> > senders_;
+    std::map<pulse::Endpoint, std::pair<std::uint64_t, std::uint64_t>> senders_;
 };
 
 int runServer(const Options& o) {
@@ -236,8 +235,8 @@ int runServer(const Options& o) {
             std::fprintf(stderr, "cannot listen on %s: %s\n", ep.toString().c_str(), ec.message().c_str());
             return 1;
         }
-        std::printf("pulse perf server on %s (TCP and UDP), 1 accept loop + %d I/O thread(s)\n",
-                    ep.toString().c_str(), o.pool);
+        std::printf("pulse perf server on %s (TCP and UDP), 1 accept loop + %d I/O thread(s)\n", ep.toString().c_str(),
+                    o.pool);
         std::uint64_t lastBytes = 0;
         loop.runEvery(std::chrono::seconds(1), [&] {
             const std::uint64_t b = stats.tcpBytes.load();
@@ -327,7 +326,7 @@ void tcpLatencyWorker(const Options& o, const pulse::Endpoint& server, int conns
     const std::string message(o.size, 'x');
     const std::int64_t end = nowNs() + static_cast<std::int64_t>(o.duration * 1e9);
     int finished = 0;
-    std::vector<std::unique_ptr<pulse::TcpClient> > clients;
+    std::vector<std::unique_ptr<pulse::TcpClient>> clients;
     for (int i = 0; i < conns; ++i) {
         clients.push_back(std::unique_ptr<pulse::TcpClient>(new pulse::TcpClient(loop, server)));
         std::shared_ptr<std::int64_t> sentAt = std::make_shared<std::int64_t>(0);
@@ -374,7 +373,7 @@ void tcpThroughputWorker(const Options& o, const pulse::Endpoint& server, int co
     const std::int64_t end = nowNs() + static_cast<std::int64_t>(o.duration * 1e9);
     int finished = 0;
     std::int64_t start = 0;
-    std::vector<std::unique_ptr<pulse::TcpClient> > clients;
+    std::vector<std::unique_ptr<pulse::TcpClient>> clients;
 
     auto fill = [&](const pulse::TcpConnectionPtr& c) {
         if (nowNs() >= end) {
@@ -430,7 +429,7 @@ void udpLatencyWorker(const Options& o, const pulse::Endpoint& server, int conns
         std::int64_t sentAt;
         pulse::TimerHandle timeout;
     };
-    std::vector<std::unique_ptr<Pinger> > pingers;
+    std::vector<std::unique_ptr<Pinger>> pingers;
     std::string payload(size, 'x');
     payload[0] = 'E';
 
@@ -444,7 +443,7 @@ void udpLatencyWorker(const Options& o, const pulse::Endpoint& server, int conns
             ++finished;
             continue;
         }
-        std::shared_ptr<std::function<void()> > ping = std::make_shared<std::function<void()> >();
+        std::shared_ptr<std::function<void()>> ping = std::make_shared<std::function<void()>>();
         *ping = [&, p, ping]() {
             if (nowNs() >= end) {
                 ++finished;
@@ -455,10 +454,10 @@ void udpLatencyWorker(const Options& o, const pulse::Endpoint& server, int conns
             putU64(&m[1], p->seq);
             p->sentAt = nowNs();
             p->socket->send(pulse::ByteView(m));
-            std::weak_ptr<std::function<void()> > weak = ping;
+            std::weak_ptr<std::function<void()>> weak = ping;
             p->timeout = loop.runAfter(milliseconds(200), [&, weak] { // lost: count and go on
                 ++r.lost;
-                std::shared_ptr<std::function<void()> > again = weak.lock();
+                std::shared_ptr<std::function<void()>> again = weak.lock();
                 if (again) (*again)();
             });
         };
@@ -494,7 +493,7 @@ void udpThroughputWorker(const Options& o, const pulse::Endpoint& server, int co
     uo.sendBufferSize = 4 << 20;
     uo.sendQueueLimit = 1 << 20;
     uo.batchSize = 32;
-    std::vector<std::unique_ptr<pulse::UdpSocket> > sockets;
+    std::vector<std::unique_ptr<pulse::UdpSocket>> sockets;
     int reported = 0;
     for (int i = 0; i < conns; ++i) {
         sockets.push_back(std::unique_ptr<pulse::UdpSocket>(new pulse::UdpSocket(loop, uo)));
@@ -510,8 +509,8 @@ void udpThroughputWorker(const Options& o, const pulse::Endpoint& server, int co
     }
 
     // Send in bursts from posted tasks, so the loop still services I/O.
-    std::shared_ptr<std::function<void()> > burst = std::make_shared<std::function<void()> >();
-    std::weak_ptr<std::function<void()> > weakBurst = burst;
+    std::shared_ptr<std::function<void()>> burst = std::make_shared<std::function<void()>>();
+    std::weak_ptr<std::function<void()>> weakBurst = burst;
     *burst = [&, weakBurst]() {
         if (nowNs() >= end) return;
         for (std::size_t i = 0; i < sockets.size(); ++i) {
@@ -519,7 +518,7 @@ void udpThroughputWorker(const Options& o, const pulse::Endpoint& server, int co
                 if (!sockets[i]->send(pulse::ByteView(payload))) ++r.sent;
             }
         }
-        std::shared_ptr<std::function<void()> > again = weakBurst.lock();
+        std::shared_ptr<std::function<void()>> again = weakBurst.lock();
         if (again) loop.post([again] { (*again)(); });
     };
     (*burst)();
@@ -576,17 +575,20 @@ std::string describe(const Result& r) {
         std::snprintf(buf, sizeof buf,
                       "%-15s %6llu B  conns %-3d  %10.0f rt/s  p50 %7.1f us  p90 %7.1f  p99 %7.1f  p99.9 %7.1f  "
                       "max %8.1f%s",
-                      r.test.c_str(), static_cast<unsigned long long>(r.size), r.connections, r.messages / secs, percentileUs(r.rtt, 50),
-                      percentileUs(r.rtt, 90), percentileUs(r.rtt, 99), percentileUs(r.rtt, 99.9),
-                      percentileUs(r.rtt, 100), r.lost ? (" lost " + std::to_string(r.lost)).c_str() : "");
+                      r.test.c_str(), static_cast<unsigned long long>(r.size), r.connections, r.messages / secs,
+                      percentileUs(r.rtt, 50), percentileUs(r.rtt, 90), percentileUs(r.rtt, 99),
+                      percentileUs(r.rtt, 99.9), percentileUs(r.rtt, 100),
+                      r.lost ? (" lost " + std::to_string(r.lost)).c_str() : "");
     } else if (r.test == "tcp-throughput") {
-        std::snprintf(buf, sizeof buf, "%-15s %6llu B  conns %-3d  %9.2f Gbit/s  %9.3f M msg/s", r.test.c_str(), static_cast<unsigned long long>(r.size),
-                      r.connections, r.bytes * 8 / secs / 1e9, r.messages / secs / 1e6);
+        std::snprintf(buf, sizeof buf, "%-15s %6llu B  conns %-3d  %9.2f Gbit/s  %9.3f M msg/s", r.test.c_str(),
+                      static_cast<unsigned long long>(r.size), r.connections, r.bytes * 8 / secs / 1e9,
+                      r.messages / secs / 1e6);
     } else {
-        std::snprintf(buf, sizeof buf,
-                      "%-15s %6llu B  conns %-3d  sent %8.3f M pkt/s  received %8.3f M pkt/s  %7.2f Gbit/s  loss %5.2f%%",
-                      r.test.c_str(), static_cast<unsigned long long>(r.size), r.connections, r.sent / secs / 1e6, r.messages / secs / 1e6,
-                      r.bytes * 8 / secs / 1e9, r.sent ? 100.0 * r.lost / r.sent : 0.0);
+        std::snprintf(
+            buf, sizeof buf,
+            "%-15s %6llu B  conns %-3d  sent %8.3f M pkt/s  received %8.3f M pkt/s  %7.2f Gbit/s  loss %5.2f%%",
+            r.test.c_str(), static_cast<unsigned long long>(r.size), r.connections, r.sent / secs / 1e6,
+            r.messages / secs / 1e6, r.bytes * 8 / secs / 1e9, r.sent ? 100.0 * r.lost / r.sent : 0.0);
     }
     return buf;
 }
@@ -598,10 +600,10 @@ std::string toJson(const Result& r) {
                   "{\"test\":\"%s\",\"size\":%llu,\"connections\":%d,\"threads\":%d,\"seconds\":%.3f,"
                   "\"messages_per_sec\":%.1f,\"gbit_per_sec\":%.4f,\"sent_per_sec\":%.1f,\"loss_pct\":%.3f,"
                   "\"p50_us\":%.2f,\"p90_us\":%.2f,\"p99_us\":%.2f,\"p999_us\":%.2f,\"max_us\":%.2f}",
-                  r.test.c_str(), static_cast<unsigned long long>(r.size), r.connections, r.threads, r.seconds, r.messages / secs,
-                  r.bytes * 8 / secs / 1e9, r.sent / secs, r.sent ? 100.0 * r.lost / r.sent : 0.0,
-                  percentileUs(r.rtt, 50), percentileUs(r.rtt, 90), percentileUs(r.rtt, 99),
-                  percentileUs(r.rtt, 99.9), percentileUs(r.rtt, 100));
+                  r.test.c_str(), static_cast<unsigned long long>(r.size), r.connections, r.threads, r.seconds,
+                  r.messages / secs, r.bytes * 8 / secs / 1e9, r.sent / secs, r.sent ? 100.0 * r.lost / r.sent : 0.0,
+                  percentileUs(r.rtt, 50), percentileUs(r.rtt, 90), percentileUs(r.rtt, 99), percentileUs(r.rtt, 99.9),
+                  percentileUs(r.rtt, 100));
     return buf;
 }
 
@@ -658,9 +660,8 @@ int runSuite(Options o) {
         std::size_t size;
         int connections;
     } cases[] = {
-        {"tcp-latency", 64, 1},     {"tcp-latency", 1024, 1},   {"tcp-throughput", 65536, 1},
-        {"tcp-throughput", 64, 1},  {"udp-latency", 64, 1},     {"udp-throughput", 64, 1},
-        {"udp-throughput", 1400, 1},
+        {"tcp-latency", 64, 1}, {"tcp-latency", 1024, 1},  {"tcp-throughput", 65536, 1}, {"tcp-throughput", 64, 1},
+        {"udp-latency", 64, 1}, {"udp-throughput", 64, 1}, {"udp-throughput", 1400, 1},
     };
     std::printf("pulse perf loopback suite (%.0f s per test)\n", o.duration);
     std::vector<Result> results;

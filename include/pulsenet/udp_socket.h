@@ -38,33 +38,31 @@ enum class UdpSendPolicy { Queue, Drop };
 
 struct UdpOptions {
     UdpOptions()
-        : reuseAddress(false), reusePort(false), broadcast(false), v6Only(-1), receiveBufferSize(0),
-          sendBufferSize(0), tos(-1), maxDatagramSize(65507), batchSize(8), maxReadPerEvent(1024),
-          sendPolicy(UdpSendPolicy::Queue), sendQueueLimit(1024 * 1024), receiveDestination(false),
-          multicastTtl(-1), multicastLoopback(-1) {}
+        : reuseAddress(false), reusePort(false), broadcast(false), v6Only(-1), receiveBufferSize(0), sendBufferSize(0),
+          tos(-1), maxDatagramSize(65507), batchSize(8), maxReadPerEvent(1024), sendPolicy(UdpSendPolicy::Queue),
+          sendQueueLimit(1024 * 1024), receiveDestination(false), multicastTtl(-1), multicastLoopback(-1) {}
 
-    bool reuseAddress;          // several sockets on one group and port (MC-04); also sets SO_REUSEPORT on BSD/macOS
-    bool reusePort;             // SO_REUSEPORT; not_supported where missing
-    bool broadcast;             // SO_BROADCAST
-    int v6Only;                 // IPV6_V6ONLY: 1, 0, or -1 for the OS default
-    int receiveBufferSize;      // SO_RCVBUF; 0 = OS default
-    int sendBufferSize;         // SO_SNDBUF; 0 = OS default
-    int tos;                    // IP_TOS / IPV6_TCLASS (DSCP << 2); -1 = default
-    std::string bindDevice;     // SO_BINDTODEVICE (Linux only; not_supported elsewhere)
+    bool reuseAddress;           // several sockets on one group and port (MC-04); also sets SO_REUSEPORT on BSD/macOS
+    bool reusePort;              // SO_REUSEPORT; not_supported where missing
+    bool broadcast;              // SO_BROADCAST
+    int v6Only;                  // IPV6_V6ONLY: 1, 0, or -1 for the OS default
+    int receiveBufferSize;       // SO_RCVBUF; 0 = OS default
+    int sendBufferSize;          // SO_SNDBUF; 0 = OS default
+    int tos;                     // IP_TOS / IPV6_TCLASS (DSCP << 2); -1 = default
+    std::string bindDevice;      // SO_BINDTODEVICE (Linux only; not_supported elsewhere)
     std::size_t maxDatagramSize; // receive size per datagram (UD-09)
-    std::size_t batchSize;      // datagrams per recvmmsg/sendmmsg call (UD-05, PF-07)
+    std::size_t batchSize;       // datagrams per recvmmsg/sendmmsg call (UD-05, PF-07)
     std::size_t maxReadPerEvent; // datagrams per readiness event before yielding (EM-11)
     UdpSendPolicy sendPolicy;
-    std::size_t sendQueueLimit; // bytes queued under UdpSendPolicy::Queue
-    bool receiveDestination;    // report Datagram::destination (MC-07)
-    int multicastTtl;           // IP_MULTICAST_TTL / IPV6_MULTICAST_HOPS; -1 = default (MC-05)
-    int multicastLoopback;      // 1, 0, or -1 for the OS default (MC-05)
+    std::size_t sendQueueLimit;   // bytes queued under UdpSendPolicy::Queue
+    bool receiveDestination;      // report Datagram::destination (MC-07)
+    int multicastTtl;             // IP_MULTICAST_TTL / IPV6_MULTICAST_HOPS; -1 = default (MC-05)
+    int multicastLoopback;        // 1, 0, or -1 for the OS default (MC-05)
     Interface multicastInterface; // outgoing interface for multicast (MC-03)
 };
 
 struct UdpStats {
-    UdpStats()
-        : datagramsReceived(0), bytesReceived(0), datagramsSent(0), bytesSent(0), truncated(0), sendDrops(0) {}
+    UdpStats() : datagramsReceived(0), bytesReceived(0), datagramsSent(0), bytesSent(0), truncated(0), sendDrops(0) {}
     std::uint64_t datagramsReceived;
     std::uint64_t bytesReceived;
     std::uint64_t datagramsSent;

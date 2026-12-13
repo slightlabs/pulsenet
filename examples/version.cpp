@@ -11,7 +11,6 @@ int main() {
 #else
     const char* backend = "kqueue";
 #endif
-    std::printf("pulse %s (backend: %s, C++ %ld)\n", pulse::version(), backend,
-                static_cast<long>(PULSE_CPLUSPLUS));
+    std::printf("pulse %s (backend: %s, C++ %ld)\n", pulse::version(), backend, static_cast<long>(PULSE_CPLUSPLUS));
     return 0;
 }

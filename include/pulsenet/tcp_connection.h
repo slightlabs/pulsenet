@@ -49,12 +49,12 @@ struct TcpConnectionOptions {
         : noDelay(true), highWatermark(64u * 1024 * 1024), maxReadPerEvent(256u * 1024), idleTimeout(0),
           sendBufferSize(0), receiveBufferSize(0) {}
 
-    bool noDelay;                         // TCP_NODELAY, on by default (TC-06)
-    std::size_t highWatermark;            // onHighWatermark threshold for queued bytes (TC-01)
-    std::size_t maxReadPerEvent;          // bytes read per readiness event before yielding (EM-11)
+    bool noDelay;                          // TCP_NODELAY, on by default (TC-06)
+    std::size_t highWatermark;             // onHighWatermark threshold for queued bytes (TC-01)
+    std::size_t maxReadPerEvent;           // bytes read per readiness event before yielding (EM-11)
     std::chrono::milliseconds idleTimeout; // close after this long without traffic; 0 = never (TC-08)
-    int sendBufferSize;                   // SO_SNDBUF, set before the handshake; 0 = OS default
-    int receiveBufferSize;                // SO_RCVBUF, set before the handshake; 0 = OS default
+    int sendBufferSize;                    // SO_SNDBUF, set before the handshake; 0 = OS default
+    int receiveBufferSize;                 // SO_RCVBUF, set before the handshake; 0 = OS default
     TcpKeepAlive keepAlive;
 };
 

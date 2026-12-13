@@ -6,9 +6,11 @@
 #   make examples | bench
 #   make install PREFIX=/usr/local DESTDIR=
 #   make info                 print the resolved configuration
+#   make format | format-check | tidy   clang-format and clang-tidy (NF-10)
 #
 # Variables: TOOLCHAIN=gcc|clang|msvc  CXX=...  CXXSTD=c++11|c++14|c++17|c++20
 #            BUILD=release|debug|asan|tsan|perf|coverage  LTO=0|1  NATIVE=0|1  WERROR=0|1  FPIC=0|1
+#            BACKEND=poll (POSIX: portable poll() fallback instead of epoll/kqueue)
 #            BUILDDIR=...  PREFIX=...  DESTDIR=...
 # CPPFLAGS, CXXFLAGS, LDFLAGS and LIBS from the environment are honoured,
 # which is how Conan passes its toolchain and dependency flags.
@@ -47,7 +49,7 @@ ifeq ($(wildcard mk/$(TOOLCHAIN).mk),)
   $(error Unknown TOOLCHAIN '$(TOOLCHAIN)': use gcc, clang or msvc)
 endif
 
-BUILDDIR ?= build/$(PLATFORM)-$(TOOLCHAIN)-$(CXXSTD)-$(BUILD)
+BUILDDIR ?= build/$(PLATFORM)-$(TOOLCHAIN)-$(CXXSTD)-$(BUILD)$(BACKEND_TAG)
 LIBDIR   := $(BUILDDIR)/lib
 BINDIR   := $(BUILDDIR)/bin
 OBJDIR   := $(BUILDDIR)/obj
@@ -89,11 +91,11 @@ APP_CXXFLAGS     = $(BASE_CXXFLAGS) -DPULSE_STATIC $(CPPFLAGS) $(CXXFLAGS)
 # Conan sets DOCTEST_INCLUDE; without Conan: make test DOCTEST_INCLUDE=/path/to/include
 # USE_STD_HEADERS lets doctest print standard types (error_code, thread::id).
 ifneq ($(DOCTEST_INCLUDE),)
-$(TEST_OBJS): APP_CXXFLAGS += $(call sysinclude,$(DOCTEST_INCLUDE)) -DDOCTEST_CONFIG_USE_STD_HEADERS
+$(TEST_OBJS): APP_CXXFLAGS += $(call sysinclude,$(DOCTEST_INCLUDE)) -DDOCTEST_CONFIG_USE_STD_HEADERS -DPULSE_TEST_BACKEND_$(BACKEND)
 endif
 
 # ---- Targets ---------------------------------------------------------------
-.PHONY: all static shared test examples bench bench-build coverage docs install info clean distclean
+.PHONY: all static shared test examples bench bench-build coverage docs format format-check tidy install info clean distclean
 
 all: static shared
 
@@ -133,6 +135,19 @@ coverage:
 	  --html-details $(COVERAGE_DIR)/index.html --txt-summary --xml $(COVERAGE_DIR)/coverage.xml $(GCOVR_ARGS)
 
 # API reference (needs doxygen) into build/docs/api.
+# ---- Style and static analysis (NF-10) ---------------------------------------
+CLANG_FORMAT ?= clang-format
+CLANG_TIDY   ?= clang-tidy
+FORMAT_FILES := $(sort $(wildcard include/pulsenet/*.h src/*.cpp src/detail/*.h src/backend/*/*.cpp \
+                  tests/*.cpp tests/*.h examples/*.cpp bench/*.cpp))
+format:
+	$(CLANG_FORMAT) -i $(FORMAT_FILES)
+format-check:
+	$(CLANG_FORMAT) --dry-run -Werror $(FORMAT_FILES)
+# Library sources for this platform's backend, checked with .clang-tidy.
+tidy:
+	$(CLANG_TIDY) -quiet $(LIB_SRCS) -- -std=$(CXXSTD) -Iinclude -Isrc -DPULSE_STATIC
+
 docs:
 	mkdir -p build/docs
 	doxygen docs/Doxyfile

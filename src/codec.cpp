@@ -55,8 +55,8 @@ bool LengthPrefixCodec::next(Buffer& in, ByteView& frame, std::error_code& ec) c
     ec.clear();
     const std::size_t hsize = static_cast<std::size_t>(options_.lengthSize);
     if (in.readable() < hsize) return false;
-    std::uint64_t length = readLength(reinterpret_cast<const unsigned char*>(in.peek()), options_.lengthSize,
-                                      options_.byteOrder);
+    std::uint64_t length =
+        readLength(reinterpret_cast<const unsigned char*>(in.peek()), options_.lengthSize, options_.byteOrder);
     if (options_.lengthIncludesHeader) {
         if (length < hsize) {
             ec = frameError(error::invalid_frame);

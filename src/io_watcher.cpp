@@ -10,11 +10,11 @@ namespace {
 const unsigned kInterestMask = IoEvents::Readable | IoEvents::Writable | IoEvents::EdgeTriggered;
 static_assert(static_cast<unsigned>(IoEvents::EdgeTriggered) == static_cast<unsigned>(detail::kPollEdgeTriggered),
               "IoEvents and PollFlags must agree");
-}
+} // namespace
 
 IoWatcher::IoWatcher(EventManager& loop)
-    : loop_(&loop), handle_(kInvalidHandle), events_(0), active_(false), hasPendingCallback_(false),
-      prev_(nullptr), next_(nullptr) {
+    : loop_(&loop), handle_(kInvalidHandle), events_(0), active_(false), hasPendingCallback_(false), prev_(nullptr),
+      next_(nullptr) {
     EventManager::Impl& im = *loop.impl_;
     PULSE_ASSERT_LOOP_THREAD(im);
     im.linkWatcher(this);
@@ -68,7 +68,7 @@ void IoWatcher::rearm(unsigned events) noexcept {
 void IoWatcher::stop() noexcept {
     if (!active_ || loop_ == nullptr) return;
     EventManager::Impl& im = *loop_->impl_;
-    im.poller->remove(handle_);
+    (void)im.poller->remove(handle_); // a handle already closed is not an error
     im.forgetPendingEvents(this);
     --im.activeWatchers;
     active_ = false;

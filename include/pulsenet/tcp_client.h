@@ -17,8 +17,7 @@ class EventManager;
 
 // Exponential back-off between attempts (TL-04).
 struct TcpReconnect {
-    TcpReconnect()
-        : enabled(false), initialDelay(100), maxDelay(30000), multiplier(2.0), jitter(0.2) {}
+    TcpReconnect() : enabled(false), initialDelay(100), maxDelay(30000), multiplier(2.0), jitter(0.2) {}
     bool enabled;
     std::chrono::milliseconds initialDelay;
     std::chrono::milliseconds maxDelay;

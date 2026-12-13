@@ -12,8 +12,7 @@ inline bool ok(const std::error_code& ec) { return !ec; }
 
 // Run the loop until pred() holds; false if `limit` passes first.
 template <class Pred>
-bool runUntil(pulse::EventManager& loop, Pred pred,
-              std::chrono::milliseconds limit = std::chrono::milliseconds(3000)) {
+bool runUntil(pulse::EventManager& loop, Pred pred, std::chrono::milliseconds limit = std::chrono::milliseconds(3000)) {
     const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + limit;
     while (!pred()) {
         if (std::chrono::steady_clock::now() > end) return false;

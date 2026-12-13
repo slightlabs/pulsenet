@@ -12,8 +12,7 @@ const std::size_t Buffer::kPrepend;
 const std::size_t Buffer::npos;
 
 Buffer::Buffer(std::size_t initialSize)
-    : data_(new char[kPrepend + initialSize]), capacity_(kPrepend + initialSize), read_(kPrepend),
-      write_(kPrepend) {}
+    : data_(new char[kPrepend + initialSize]), capacity_(kPrepend + initialSize), read_(kPrepend), write_(kPrepend) {}
 
 Buffer::~Buffer() { delete[] data_; }
 
@@ -181,6 +180,8 @@ void Buffer::makeSpace(std::size_t n) {
         std::size_t newCapacity = capacity_ + capacity_ / 2;
         if (newCapacity < kPrepend + used + n) newCapacity = kPrepend + used + n;
         char* fresh = new char[newCapacity];
+        // used != 0 implies data_ != nullptr.
+        // NOLINTNEXTLINE(clang-analyzer-core.NonNullParamChecker)
         if (used != 0) std::memcpy(fresh + kPrepend, data_ + read_, used);
         delete[] data_;
         data_ = fresh;

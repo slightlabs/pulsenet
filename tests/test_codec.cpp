@@ -23,8 +23,7 @@ std::string str(pulse::ByteView v) { return std::string(reinterpret_cast<const c
 std::string bytes(const pulse::Buffer& b) { return std::string(b.peek(), b.readable()); }
 
 // Decode everything currently decodable.
-template <class Codec>
-std::vector<std::string> drain(const Codec& codec, pulse::Buffer& in, std::error_code& ec) {
+template <class Codec> std::vector<std::string> drain(const Codec& codec, pulse::Buffer& in, std::error_code& ec) {
     std::vector<std::string> out;
     pulse::ByteView f;
     while (codec.next(in, f, ec)) out.push_back(str(f));
@@ -121,7 +120,9 @@ TEST_CASE("length prefix: length that includes the header") {
     const pulse::LengthPrefixCodec codec(o);
     pulse::Buffer out;
     REQUIRE(ok(codec.encode("abc", out)));
-    CHECK(bytes(out) == std::string("\x00\x05" "abc", 5));
+    CHECK(bytes(out) == std::string("\x00\x05"
+                                    "abc",
+                                    5));
     std::error_code ec;
     CHECK(drain(codec, out, ec) == std::vector<std::string>(1, "abc"));
 
@@ -242,16 +243,14 @@ TEST_CASE("framed(): length-prefixed echo over TCP, however the bytes are split"
     pulse::EventManager loop;
     const pulse::LengthPrefixCodec codec;
     pulse::TcpServer server(loop, kLoopback);
-    server.onData(pulse::framed(codec, [codec](const pulse::TcpConnectionPtr& c, pulse::ByteView msg) {
-        CHECK(ok(codec.send(*c, msg)));
-    }));
+    server.onData(pulse::framed(
+        codec, [codec](const pulse::TcpConnectionPtr& c, pulse::ByteView msg) { CHECK(ok(codec.send(*c, msg))); }));
     REQUIRE(ok(server.start()));
 
     pulse::TcpClient client(loop, pulse::Endpoint("127.0.0.1", server.localEndpoint().port()));
     std::vector<std::string> echoed;
-    client.onData(pulse::framed(codec, [&](const pulse::TcpConnectionPtr&, pulse::ByteView msg) {
-        echoed.push_back(str(msg));
-    }));
+    client.onData(
+        pulse::framed(codec, [&](const pulse::TcpConnectionPtr&, pulse::ByteView msg) { echoed.push_back(str(msg)); }));
     client.connect();
     REQUIRE(runUntil(loop, [&] { return client.connected(); }));
     pulse::TcpConnectionPtr c = client.connection();
@@ -350,9 +349,8 @@ TEST_CASE("framed(): a malformed stream aborts the connection, or goes to onErro
         REQUIRE(ok(server.start()));
         pulse::TcpClient client(loop, pulse::Endpoint("127.0.0.1", server.localEndpoint().port()));
         std::vector<std::string> replies;
-        client.onData(pulse::framed(codec, [&](const pulse::TcpConnectionPtr&, pulse::ByteView m) {
-            replies.push_back(str(m));
-        }));
+        client.onData(pulse::framed(
+            codec, [&](const pulse::TcpConnectionPtr&, pulse::ByteView m) { replies.push_back(str(m)); }));
         client.onConnect([](const pulse::TcpConnectionPtr& c) { c->send(pulse::ByteView("\xff\xff\xff\xff", 4)); });
         client.connect();
         CHECK(runUntil(loop, [&] { return replies.size() == 1; }));
@@ -404,9 +402,8 @@ TEST_CASE("framed(): fixed-size requests, line replies") {
 
     pulse::TcpClient client(loop, pulse::Endpoint("127.0.0.1", server.localEndpoint().port()));
     std::vector<std::string> lines;
-    client.onData(pulse::framed(reply, [&](const pulse::TcpConnectionPtr&, pulse::ByteView l) {
-        lines.push_back(str(l));
-    }));
+    client.onData(
+        pulse::framed(reply, [&](const pulse::TcpConnectionPtr&, pulse::ByteView l) { lines.push_back(str(l)); }));
     client.onConnect([request](const pulse::TcpConnectionPtr& c) {
         CHECK(ok(request.send(*c, "abcd")));
         CHECK(ok(request.send(*c, "wxyz")));

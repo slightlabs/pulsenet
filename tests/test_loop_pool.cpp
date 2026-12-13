@@ -52,9 +52,8 @@ struct Clients {
             list.push_back(std::unique_ptr<pulse::TcpClient>(new pulse::TcpClient(loop, server)));
             received.push_back(std::string());
             std::string* got = &received.back();
-            list.back()->onData([got](const pulse::TcpConnectionPtr&, pulse::Buffer& in) {
-                *got += in.retrieveAllAsString();
-            });
+            list.back()->onData(
+                [got](const pulse::TcpConnectionPtr&, pulse::Buffer& in) { *got += in.retrieveAllAsString(); });
             list.back()->onClose([this](const pulse::TcpConnectionPtr&, std::error_code) { ++closed; });
             list.back()->connect();
         }
@@ -64,7 +63,7 @@ struct Clients {
             if (!list[i]->connected()) return false;
         return true;
     }
-    std::vector<std::unique_ptr<pulse::TcpClient> > list;
+    std::vector<std::unique_ptr<pulse::TcpClient>> list;
     std::vector<std::string> received; // reserved up front: pointers stay valid
     int closed;
 };
@@ -115,9 +114,7 @@ TEST_CASE("handles created in init are closed when the thread stops (CC-11)") {
     std::atomic<int> fired(0);
     {
         pulse::EventLoopThread t;
-        t.start([&](pulse::EventManager& l) {
-            l.runEvery(milliseconds(1), [&] { ++fired; });
-        });
+        t.start([&](pulse::EventManager& l) { l.runEvery(milliseconds(1), [&] { ++fired; }); });
         while (fired < 3) std::this_thread::yield();
     }
     const int after = fired;
@@ -253,11 +250,15 @@ TEST_CASE("hand-off: rejection in onAccept and the connection limit (TS-03, TS-0
     // The first connection is rejected on its pool loop.
     Clients first(loop, ep, 1);
     CHECK(runUntil(loop, [&] { return first.closed == 1; }));
-    CHECK(server.connectionCount() == 0);
+    // The pool thread updates the count after closing, so the client may see
+    // the close first.
+    CHECK(runUntil(loop, [&] { return server.connectionCount() == 0; }));
 
     // Three fit; the fourth is over the limit.
     Clients three(loop, ep, 3);
-    REQUIRE(runUntil(loop, [&] { return three.allConnected() && server.connectionCount() == 3; }));
+    // connectionCount() includes sockets still being handed off, so also wait
+    // for onAccept to have run for all three on their pool loops.
+    REQUIRE(runUntil(loop, [&] { return three.allConnected() && server.connectionCount() == 3 && accepted == 4; }));
     Clients fourth(loop, ep, 1);
     CHECK(runUntil(loop, [&] { return limitErrors == 1 && fourth.closed == 1; }));
     CHECK(server.connectionCount() == 3);

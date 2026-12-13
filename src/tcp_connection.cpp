@@ -1,4 +1,5 @@
 #include "detail/tcp_impl.h"
+#include "detail/thread_check.h"
 
 #include "pulsenet/error.h"
 
@@ -29,7 +30,8 @@ TcpConnectionImpl::TcpConnectionImpl(EventManager& loop, NativeHandle fd, TcpSta
     : loop_(&loop), id_(nextConnectionId.fetch_add(1, std::memory_order_relaxed)), state_(initial), fd_(fd),
       watcher_(loop), options_(options), input_(4096), frontOffset_(0), queued_(0), shared_(std::move(handlers)),
       owner_(owner), readPaused_(false), readScheduled_(false), peerShutdown_(false), shutdownRequested_(false),
-      writeShutdown_(false), writeCompletePending_(false), redeliver_(false), lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
+      writeShutdown_(false), writeCompletePending_(false), redeliver_(false), lastActivity_(0), bytesReceived_(0),
+      bytesSent_(0) {
     LoopAccess::impl(loop).linkResource(this);
 }
 
@@ -323,8 +325,8 @@ bool TcpConnectionImpl::flush() {
         IoVec vecs[kMaxIov];
         int n = 0;
         std::size_t offered = 0;
-        for (std::deque<std::string>::iterator it = output_.begin(); it != output_.end() && n < static_cast<int>(kMaxIov);
-             ++it) {
+        for (std::deque<std::string>::iterator it = output_.begin();
+             it != output_.end() && n < static_cast<int>(kMaxIov); ++it) {
             const std::size_t skip = (it == output_.begin()) ? frontOffset_ : 0;
             setIoVec(vecs[n++], it->data() + skip, it->size() - skip);
             offered += it->size() - skip;
@@ -525,25 +527,37 @@ std::error_code applyKeepAlive(NativeHandle fd, const TcpKeepAlive& ka) {
 using detail::impl;
 
 std::uint64_t TcpConnection::id() const noexcept { return impl(*this).id_; }
-TcpState TcpConnection::state() const noexcept { return impl(*this).state_; }
-bool TcpConnection::connected() const noexcept { return impl(*this).state_ == TcpState::Connected; }
+TcpState TcpConnection::state() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    return impl(*this).state_;
+}
+bool TcpConnection::connected() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    return impl(*this).state_ == TcpState::Connected;
+}
 const Endpoint& TcpConnection::localEndpoint() const noexcept { return impl(*this).local_; }
 const Endpoint& TcpConnection::peerEndpoint() const noexcept { return impl(*this).peer_; }
 NativeHandle TcpConnection::nativeHandle() const noexcept { return impl(*this).fd_; }
 EventManager* TcpConnection::loop() const noexcept { return impl(*this).loop_; }
 
-std::error_code TcpConnection::send(ByteView data) { return impl(*this).sendParts(&data, 1, nullptr); }
+std::error_code TcpConnection::send(ByteView data) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    return impl(*this).sendParts(&data, 1, nullptr);
+}
 
 std::error_code TcpConnection::send(std::string&& data) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     const ByteView view(data);
     return impl(*this).sendParts(&view, 1, &data);
 }
 
 std::error_code TcpConnection::send(const ByteView* parts, std::size_t count) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     return impl(*this).sendParts(parts, count, nullptr);
 }
 
 std::error_code TcpConnection::send(Buffer& data) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     const ByteView view = data.view();
     std::error_code ec = impl(*this).sendParts(&view, 1, nullptr);
     if (!ec) data.retrieveAll();
@@ -554,12 +568,16 @@ void TcpConnection::sendFromAnyThread(std::string data) {
     EventManager* loop = impl(*this).loop_;
     if (loop == nullptr) return;
     TcpConnectionPtr me = shared_from_this();
-    loop->post([me, data]() mutable { me->send(std::move(data)); });
+    loop->post([me, data]() mutable { (void)me->send(std::move(data)); }); // errors reach onClose
 }
 
-std::size_t TcpConnection::bytesQueued() const noexcept { return impl(*this).queued_; }
+std::size_t TcpConnection::bytesQueued() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    return impl(*this).queued_;
+}
 
 void TcpConnection::shutdown() {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.state_ != TcpState::Connected && c.state_ != TcpState::Disconnecting) return;
     c.shutdownRequested_ = true;
@@ -568,6 +586,7 @@ void TcpConnection::shutdown() {
 }
 
 void TcpConnection::close() {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.state_ == TcpState::Connecting) {
         c.failConnect(std::make_error_code(std::errc::operation_canceled));
@@ -577,19 +596,24 @@ void TcpConnection::close() {
 }
 
 void TcpConnection::abort() {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ != kInvalidHandle) {
         linger lg;
         lg.l_onoff = 1;
         lg.l_linger = 0;
-        detail::setOptionRaw(c.fd_, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
+        (void)detail::setOptionRaw(c.fd_, SOL_SOCKET, SO_LINGER, &lg, sizeof lg); // best effort
     }
     close();
 }
 
-void TcpConnection::pauseRead() { impl(*this).readPaused_ = true; }
+void TcpConnection::pauseRead() {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    impl(*this).readPaused_ = true;
+}
 
 void TcpConnection::resumeRead() {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     if (!c.readPaused_) return;
     c.readPaused_ = false;
@@ -598,9 +622,13 @@ void TcpConnection::resumeRead() {
     c.scheduleRead();
 }
 
-bool TcpConnection::readPaused() const noexcept { return impl(*this).readPaused_; }
+bool TcpConnection::readPaused() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    return impl(*this).readPaused_;
+}
 
 std::error_code TcpConnection::setNoDelay(bool on) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ == kInvalidHandle) return make_error_code(error::not_connected);
     c.options_.noDelay = on;
@@ -608,6 +636,7 @@ std::error_code TcpConnection::setNoDelay(bool on) {
 }
 
 std::error_code TcpConnection::setKeepAlive(const TcpKeepAlive& keepAlive) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ == kInvalidHandle) return make_error_code(error::not_connected);
     c.options_.keepAlive = keepAlive;
@@ -615,20 +644,26 @@ std::error_code TcpConnection::setKeepAlive(const TcpKeepAlive& keepAlive) {
 }
 
 std::error_code TcpConnection::setSendBufferSize(int bytes) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ == kInvalidHandle) return make_error_code(error::not_connected);
     return detail::setOption(c.fd_, SOL_SOCKET, SO_SNDBUF, bytes);
 }
 
 std::error_code TcpConnection::setReceiveBufferSize(int bytes) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ == kInvalidHandle) return make_error_code(error::not_connected);
     return detail::setOption(c.fd_, SOL_SOCKET, SO_RCVBUF, bytes);
 }
 
-void TcpConnection::setHighWatermark(std::size_t bytes) { impl(*this).options_.highWatermark = bytes; }
+void TcpConnection::setHighWatermark(std::size_t bytes) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    impl(*this).options_.highWatermark = bytes;
+}
 
 void TcpConnection::setIdleTimeout(std::chrono::milliseconds timeout) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
     detail::TcpConnectionImpl& c = impl(*this);
     c.options_.idleTimeout = timeout;
     if (timeout.count() <= 0) {
@@ -641,14 +676,35 @@ void TcpConnection::setIdleTimeout(std::chrono::milliseconds timeout) {
     }
 }
 
-void TcpConnection::onData(TcpDataCallback cb) { impl(*this).own_.onData = std::move(cb); }
-void TcpConnection::onWriteComplete(TcpConnectionCallback cb) { impl(*this).own_.onWriteComplete = std::move(cb); }
-void TcpConnection::onHighWatermark(TcpHighWatermarkCallback cb) { impl(*this).own_.onHighWatermark = std::move(cb); }
-void TcpConnection::onPeerShutdown(TcpConnectionCallback cb) { impl(*this).own_.onPeerShutdown = std::move(cb); }
-void TcpConnection::onClose(TcpCloseCallback cb) { impl(*this).own_.onClose = std::move(cb); }
+void TcpConnection::onData(TcpDataCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    impl(*this).own_.onData = std::move(cb);
+}
+void TcpConnection::onWriteComplete(TcpConnectionCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    impl(*this).own_.onWriteComplete = std::move(cb);
+}
+void TcpConnection::onHighWatermark(TcpHighWatermarkCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    impl(*this).own_.onHighWatermark = std::move(cb);
+}
+void TcpConnection::onPeerShutdown(TcpConnectionCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    impl(*this).own_.onPeerShutdown = std::move(cb);
+}
+void TcpConnection::onClose(TcpCloseCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    impl(*this).own_.onClose = std::move(cb);
+}
 
-void TcpConnection::setContext(std::shared_ptr<void> context) { impl(*this).context_ = std::move(context); }
-const std::shared_ptr<void>& TcpConnection::context() const noexcept { return impl(*this).context_; }
+void TcpConnection::setContext(std::shared_ptr<void> context) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    impl(*this).context_ = std::move(context);
+}
+const std::shared_ptr<void>& TcpConnection::context() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    return impl(*this).context_;
+}
 
 std::uint64_t TcpConnection::bytesReceived() const noexcept { return impl(*this).bytesReceived_; }
 std::uint64_t TcpConnection::bytesSent() const noexcept { return impl(*this).bytesSent_; }

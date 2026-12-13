@@ -5,7 +5,8 @@ OUTPUT_DIRECTORY       = build/docs
 HTML_OUTPUT            = api
 GENERATE_HTML          = YES
 GENERATE_LATEX         = NO
-INPUT                  = include/pulsenet README.md docs/requirements.md docs/perf.md
+INPUT                  = include/pulsenet README.md docs/requirements.md docs/threading.md docs/platforms.md \
+                         docs/iocp-fallback.md docs/perf.md
 USE_MDFILE_AS_MAINPAGE = README.md
 FILE_PATTERNS          = *.h *.md
 RECURSIVE              = YES

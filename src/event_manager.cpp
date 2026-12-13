@@ -36,8 +36,8 @@ EventManager::Impl::Impl(EventManager* owner_, const EventManagerOptions& option
     : owner(owner_), options(options_), threadId(std::this_thread::get_id()),
       events(static_cast<std::size_t>(options_.maxEventsPerWait > 0 ? options_.maxEventsPerWait : 1)),
       dispatchEvents(nullptr), dispatchCount(0), dispatchIndex(0), currentWatcher(nullptr),
-      currentWatcherDestroyed(false), pendingTasks(0), wakePending(false), stopRequested(false),
-      running(false), inIteration(false), watchers(nullptr), activeWatchers(0), ownedTimers(nullptr), resources(nullptr) {}
+      currentWatcherDestroyed(false), pendingTasks(0), wakePending(false), stopRequested(false), running(false),
+      inIteration(false), watchers(nullptr), activeWatchers(0), ownedTimers(nullptr), resources(nullptr) {}
 
 bool EventManager::Impl::runIteration(detail::Nanos limit) {
     assert(!inIteration && "EventManager: run() or runOnce() called from inside a callback");
@@ -155,7 +155,7 @@ bool EventManager::Impl::hasWork() const {
     return activeWatchers != 0 || timers.armedCount() != 0 || pendingTasks.load(std::memory_order_acquire) != 0;
 }
 
-void EventManager::Impl::handleException(std::exception_ptr ep) {
+void EventManager::Impl::handleException(const std::exception_ptr& ep) {
 #if PULSE_HAS_EXCEPTIONS && !defined(PULSE_NO_LOGGING)
     // CC-08: log it, then pass it on.
     if (logEnabled(LogLevel::Error)) {
@@ -233,7 +233,7 @@ void EventManager::Impl::closeResources() {
 void EventManager::Impl::detachAll() {
     for (IoWatcher* w = watchers; w != nullptr;) {
         IoWatcher* next = w->next_;
-        if (w->active_) poller->remove(w->handle_);
+        if (w->active_) (void)poller->remove(w->handle_);
         w->active_ = false;
         w->loop_ = nullptr;
         w->prev_ = w->next_ = nullptr;
@@ -264,8 +264,7 @@ void EventManager::Impl::unlinkTimer(Timer* t) {
     t->prev_ = t->next_ = nullptr;
 }
 
-std::uint32_t EventManager::Impl::createTimer(detail::Nanos interval, Task callback, bool periodic,
-                                              bool fixedRate) {
+std::uint32_t EventManager::Impl::createTimer(detail::Nanos interval, Task callback, bool periodic, bool fixedRate) {
     const std::uint32_t index = timers.allocate(false);
     detail::TimerQueue::Node& n = timers.node(index);
     n.callback = std::move(callback);
@@ -397,8 +396,7 @@ void EventManager::setUnhandledExceptionHandler(Function<void(std::exception_ptr
 }
 
 std::size_t EventManager::activeHandles() const noexcept {
-    return impl_->activeWatchers + impl_->timers.armedCount() +
-           impl_->pendingTasks.load(std::memory_order_acquire);
+    return impl_->activeWatchers + impl_->timers.armedCount() + impl_->pendingTasks.load(std::memory_order_acquire);
 }
 
 const char* EventManager::backendName() const noexcept { return impl_->poller->name(); }

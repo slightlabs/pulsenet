@@ -155,7 +155,9 @@ TEST_CASE("large transfer with back-pressure (TC-02, TC-07, PF-03)") {
     pulse::TcpConnectionPtr sender = client.connection();
     const bool done = runUntil(loop, [&] { return received.size() == payload.size(); }, milliseconds(20000));
     CHECK(done);
-    if (!done) MESSAGE("received " << received.size() << " pauses " << pauses << " sender " << (sender ? sender->bytesQueued() : 0) << " connected " << client.connected());
+    if (!done)
+        MESSAGE("received " << received.size() << " pauses " << pauses << " sender "
+                            << (sender ? sender->bytesQueued() : 0) << " connected " << client.connected());
     CHECK(received.size() == payload.size());
     CHECK((received == payload)); // not printed on failure: 8 MiB
     CHECK(maxQueued > 0);
@@ -463,7 +465,7 @@ TEST_CASE("many clients at once (TS-04)") {
     options.maxAcceptsPerEvent = 4; // force the accept loop to yield and resume
     EchoServer echo(loop, options);
     const int kClients = 50;
-    std::vector<std::unique_ptr<pulse::TcpClient> > clients;
+    std::vector<std::unique_ptr<pulse::TcpClient>> clients;
     int replies = 0;
     for (int i = 0; i < kClients; ++i) {
         clients.push_back(std::unique_ptr<pulse::TcpClient>(new pulse::TcpClient(loop, echo.endpoint())));

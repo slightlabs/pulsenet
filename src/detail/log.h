@@ -25,13 +25,13 @@ bool haveLogSink();
 } // namespace pulse
 
 #if defined(PULSE_NO_LOGGING)
-#  define PULSE_LOG(level, component, ...) \
-      do {                                \
+#  define PULSE_LOG(level, component, ...)                                                                             \
+      do {                                                                                                             \
       } while (0)
 #else
-#  define PULSE_LOG(level, component, ...)                                             \
-      do {                                                                             \
-          if (::pulse::logEnabled(::pulse::LogLevel::level))                           \
-              ::pulse::detail::logText(::pulse::LogLevel::level, component, __VA_ARGS__); \
+#  define PULSE_LOG(level, component, ...)                                                                             \
+      do {                                                                                                             \
+          if (::pulse::logEnabled(::pulse::LogLevel::level))                                                           \
+              ::pulse::detail::logText(::pulse::LogLevel::level, component, __VA_ARGS__);                              \
       } while (0)
 #endif

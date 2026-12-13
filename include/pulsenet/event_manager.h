@@ -122,7 +122,7 @@ public:
     // Active watchers + scheduled timers + queued tasks.
     PULSE_API std::size_t activeHandles() const noexcept;
 
-    // "epoll", "kqueue" or "afd".
+    // "epoll", "kqueue", "afd" or "poll".
     PULSE_API const char* backendName() const noexcept;
 
     struct Impl; // defined inside the library

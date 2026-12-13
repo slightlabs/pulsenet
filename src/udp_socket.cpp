@@ -10,6 +10,7 @@
 #include "pulsenet/timer.h"
 
 #include "detail/log.h"
+#include "detail/thread_check.h"
 #include "detail/loop_impl.h"
 #include "detail/sys.h"
 #include "detail/tcp_impl.h" // AliveFlag
@@ -38,7 +39,6 @@ inline bool needsScope(const unsigned char* a) {
     return a[0] == 0xff && ((a[1] & 0x0f) == 1 || (a[1] & 0x0f) == 2);
 }
 
-
 const std::size_t kControlSize = 128; // room for one pktinfo control message
 
 struct Outgoing {
@@ -51,9 +51,8 @@ struct Outgoing {
 
 struct UdpSocket::Impl : detail::LoopResource {
     Impl(UdpSocket& socket, EventManager& eventManager, const UdpOptions& socketOptions)
-        : owner(socket), loop(&eventManager), options(socketOptions), fd(kInvalidHandle),
-          family(IpAddress::Family::V4), connected(false), watcher(eventManager), readLater(eventManager),
-          queuedBytes(0) {
+        : owner(socket), loop(&eventManager), options(socketOptions), fd(kInvalidHandle), family(IpAddress::Family::V4),
+          connected(false), watcher(eventManager), readLater(eventManager), queuedBytes(0) {
         if (options.maxDatagramSize == 0) options.maxDatagramSize = 65507;
         if (options.batchSize == 0) options.batchSize = 1;
         detail::LoopAccess::impl(eventManager).linkResource(this);
@@ -163,20 +162,19 @@ std::error_code UdpSocket::Impl::applyOptions() {
     }
     if (options.broadcast && (ec = detail::setOption(fd, SOL_SOCKET, SO_BROADCAST, 1))) return ec;
 #if defined(PULSE_PLATFORM_LINUX)
-    // Linux delivers to a wildcard-bound socket every group any socket on
-    // the host joined on that port. Other systems deliver only the socket's
-    // own groups; match them (PL-05). IPV6_MULTICAST_ALL needs Linux 4.20.
+        // Linux delivers to a wildcard-bound socket every group any socket on
+        // the host joined on that port. Other systems deliver only the socket's
+        // own groups; match them (PL-05). IPV6_MULTICAST_ALL needs Linux 4.20.
 #  if defined(IP_MULTICAST_ALL)
-    if (v4) detail::setOption(fd, IPPROTO_IP, IP_MULTICAST_ALL, 0);
+    if (v4) (void)detail::setOption(fd, IPPROTO_IP, IP_MULTICAST_ALL, 0);
 #  endif
 #  if defined(IPV6_MULTICAST_ALL)
-    if (!v4) detail::setOption(fd, IPPROTO_IPV6, IPV6_MULTICAST_ALL, 0);
+    if (!v4) (void)detail::setOption(fd, IPPROTO_IPV6, IPV6_MULTICAST_ALL, 0);
 #  endif
 #endif
     if (!v4 && options.v6Only >= 0 && (ec = detail::setOption(fd, IPPROTO_IPV6, IPV6_V6ONLY, options.v6Only ? 1 : 0)))
         return ec;
-    if (options.receiveBufferSize > 0 &&
-        (ec = detail::setOption(fd, SOL_SOCKET, SO_RCVBUF, options.receiveBufferSize)))
+    if (options.receiveBufferSize > 0 && (ec = detail::setOption(fd, SOL_SOCKET, SO_RCVBUF, options.receiveBufferSize)))
         return ec;
     if (options.sendBufferSize > 0 && (ec = detail::setOption(fd, SOL_SOCKET, SO_SNDBUF, options.sendBufferSize)))
         return ec;
@@ -201,7 +199,8 @@ std::error_code UdpSocket::Impl::applyOptions() {
     if (options.receiveDestination) {
 #if defined(PULSE_PLATFORM_WINDOWS)
         // Read through WSARecvMsg, which reports IP_PKTINFO / IPV6_PKTINFO.
-        ec = v4 ? detail::setOption(fd, IPPROTO_IP, IP_PKTINFO, 1) : detail::setOption(fd, IPPROTO_IPV6, IPV6_PKTINFO, 1);
+        ec = v4 ? detail::setOption(fd, IPPROTO_IP, IP_PKTINFO, 1)
+                : detail::setOption(fd, IPPROTO_IPV6, IPV6_PKTINFO, 1);
         if (ec) return ec;
         GUID guid = WSAID_WSARECVMSG;
         DWORD bytes = 0;
@@ -229,8 +228,7 @@ std::error_code UdpSocket::Impl::applyOptions() {
         if ((ec = owner.setMulticastTtl(ttl))) return ec;
         options.multicastTtl = ttl;
     }
-    if (options.multicastLoopback >= 0 && (ec = owner.setMulticastLoopback(options.multicastLoopback != 0)))
-        return ec;
+    if (options.multicastLoopback >= 0 && (ec = owner.setMulticastLoopback(options.multicastLoopback != 0))) return ec;
     if (!options.multicastInterface.isAny() && (ec = owner.setMulticastInterface(options.multicastInterface)))
         return ec;
     return std::error_code();
@@ -467,17 +465,17 @@ std::error_code UdpSocket::Impl::sendNow(const Endpoint* to, ByteView bytes, boo
     for (;;) {
 #if defined(PULSE_PLATFORM_WINDOWS)
         const int n = ::sendto(static_cast<SOCKET>(fd), reinterpret_cast<const char*>(bytes.data()),
-                               static_cast<int>(bytes.size()), 0, to ? reinterpret_cast<const sockaddr*>(&addr) : nullptr,
-                               addrLen);
+                               static_cast<int>(bytes.size()), 0,
+                               to ? reinterpret_cast<const sockaddr*>(&addr) : nullptr, addrLen);
 #else
 #  if defined(MSG_NOSIGNAL)
         const int flags = MSG_NOSIGNAL;
 #  else
         const int flags = 0;
 #  endif
-        const ssize_t n = ::sendto(fd, bytes.data(), bytes.size(), flags,
-                                   to ? reinterpret_cast<const sockaddr*>(&addr) : nullptr,
-                                   static_cast<socklen_t>(addrLen));
+        const ssize_t n =
+            ::sendto(fd, bytes.data(), bytes.size(), flags, to ? reinterpret_cast<const sockaddr*>(&addr) : nullptr,
+                     static_cast<socklen_t>(addrLen));
 #endif
         if (n >= 0) {
             ++stats.datagramsSent;
@@ -618,8 +616,7 @@ std::error_code UdpSocket::Impl::membership(bool join, const IpAddress& group, c
     req.gsr_interface = index;
     copySockaddr(Endpoint(group, 0), &req.gsr_group);
     copySockaddr(Endpoint(*source, 0), &req.gsr_source);
-    return detail::setOptionRaw(fd, level, join ? MCAST_JOIN_SOURCE_GROUP : MCAST_LEAVE_SOURCE_GROUP, &req,
-                                sizeof req);
+    return detail::setOptionRaw(fd, level, join ? MCAST_JOIN_SOURCE_GROUP : MCAST_LEAVE_SOURCE_GROUP, &req, sizeof req);
 }
 
 // ---------------------------------------------------------------------------
@@ -628,18 +625,29 @@ UdpSocket::UdpSocket(EventManager& loop, const UdpOptions& options) : impl_(new 
 
 UdpSocket::~UdpSocket() { delete impl_; }
 
-void UdpSocket::onDatagram(DatagramCallback cb) { impl_->datagramCb = std::move(cb); }
-void UdpSocket::onError(ErrorCallback cb) { impl_->errorCb = std::move(cb); }
+void UdpSocket::onDatagram(DatagramCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->datagramCb = std::move(cb);
+}
+void UdpSocket::onError(ErrorCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->errorCb = std::move(cb);
+}
 
-std::error_code UdpSocket::open(IpAddress::Family family) { return impl_->ensureOpen(family); }
+std::error_code UdpSocket::open(IpAddress::Family family) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    return impl_->ensureOpen(family);
+}
 
 std::error_code UdpSocket::bind(const Endpoint& local) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     std::error_code ec = impl_->ensureOpen(local.address().family());
     if (ec) return ec;
     return detail::bindSocket(impl_->fd, local);
 }
 
 std::error_code UdpSocket::connect(const Endpoint& remote) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     std::error_code ec = impl_->ensureOpen(remote.address().family());
     if (ec) return ec;
     ec = detail::connectSocket(impl_->fd, remote);
@@ -647,9 +655,13 @@ std::error_code UdpSocket::connect(const Endpoint& remote) {
     return ec;
 }
 
-void UdpSocket::close() { impl_->closeSocket(); }
+void UdpSocket::close() {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->closeSocket();
+}
 
 std::error_code UdpSocket::sendTo(const Endpoint& to, ByteView data) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     Impl& im = *impl_;
     std::error_code ec = im.ensureOpen(to.address().family());
     if (ec) return ec;
@@ -661,6 +673,7 @@ std::error_code UdpSocket::sendTo(const Endpoint& to, ByteView data) {
 }
 
 std::error_code UdpSocket::send(ByteView data) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     Impl& im = *impl_;
     if (im.fd == kInvalidHandle) return make_error_code(error::not_open);
     if (!im.connected) return make_error_code(error::not_connected);
@@ -672,22 +685,27 @@ std::error_code UdpSocket::send(ByteView data) {
 }
 
 std::error_code UdpSocket::joinGroup(const IpAddress& group, const Interface& itf) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     return impl_->membership(true, group, nullptr, itf);
 }
 
 std::error_code UdpSocket::leaveGroup(const IpAddress& group, const Interface& itf) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     return impl_->membership(false, group, nullptr, itf);
 }
 
 std::error_code UdpSocket::joinSourceGroup(const IpAddress& group, const IpAddress& source, const Interface& itf) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     return impl_->membership(true, group, &source, itf);
 }
 
 std::error_code UdpSocket::leaveSourceGroup(const IpAddress& group, const IpAddress& source, const Interface& itf) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     return impl_->membership(false, group, &source, itf);
 }
 
 std::error_code UdpSocket::setMulticastInterface(const Interface& itf) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     Impl& im = *impl_;
     im.options.multicastInterface = itf;
     if (im.fd == kInvalidHandle) return std::error_code(); // applied when the socket opens
@@ -713,6 +731,7 @@ std::error_code UdpSocket::setMulticastInterface(const Interface& itf) {
 }
 
 std::error_code UdpSocket::setMulticastTtl(int ttl) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     Impl& im = *impl_;
     im.options.multicastTtl = ttl;
     if (im.fd == kInvalidHandle) return std::error_code();
@@ -726,6 +745,7 @@ std::error_code UdpSocket::setMulticastTtl(int ttl) {
 }
 
 std::error_code UdpSocket::setMulticastLoopback(bool on) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     Impl& im = *impl_;
     im.options.multicastLoopback = on ? 1 : 0;
     if (im.fd == kInvalidHandle) return std::error_code();
@@ -741,16 +761,29 @@ std::error_code UdpSocket::setMulticastLoopback(bool on) {
 #endif
 }
 
-bool UdpSocket::isOpen() const noexcept { return impl_->fd != kInvalidHandle; }
+bool UdpSocket::isOpen() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    return impl_->fd != kInvalidHandle;
+}
 
 Endpoint UdpSocket::localEndpoint() const {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     if (impl_->fd == kInvalidHandle) return Endpoint();
     std::error_code ec;
     return detail::localEndpoint(impl_->fd, ec);
 }
 
-NativeHandle UdpSocket::nativeHandle() const noexcept { return impl_->fd; }
-const UdpStats& UdpSocket::stats() const noexcept { return impl_->stats; }
-std::size_t UdpSocket::bytesQueued() const noexcept { return impl_->queuedBytes; }
+NativeHandle UdpSocket::nativeHandle() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    return impl_->fd;
+}
+const UdpStats& UdpSocket::stats() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    return impl_->stats;
+}
+std::size_t UdpSocket::bytesQueued() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    return impl_->queuedBytes;
+}
 
 } // namespace pulse

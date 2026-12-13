@@ -12,7 +12,7 @@
 int main(int argc, char** argv) {
     const char* groupText = argc > 1 ? argv[1] : "239.1.1.1";
     const std::uint16_t port = static_cast<std::uint16_t>(argc > 2 ? std::atoi(argv[2]) : 30001);
-    const pulse::Interface itf = argc > 3 ? pulse::Interface::byName(argv[3]) : pulse::Interface();
+    const pulse::Interface itf = argc > 3 && argv[3][0] ? pulse::Interface::byName(argv[3]) : pulse::Interface();
     const bool send = argc > 4 && std::strcmp(argv[4], "--send") == 0;
 
     pulse::IpAddress group;

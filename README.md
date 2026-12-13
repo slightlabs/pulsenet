@@ -8,7 +8,7 @@ High-performance, cross-platform C++ networking library: one event loop per thre
 
 Installed names use **pulsenet** (`#include <pulsenet/pulsenet.h>`, `-lpulsenet`, pkg-config `pulsenet`, Conan package `pulsenet`) so they never collide with PulseAudio's `libpulse` and `include/pulse/`. The C++ namespace is `pulse::`.
 
-Documentation: [API reference, spec, perf report and coverage](https://slightlabs.github.io/pulsenet/) (built from `main` by the Pages workflow). In the repository: [requirements](docs/requirements.md) and [performance](docs/perf.md).
+Documentation: [API reference, spec, perf report and coverage](https://slightlabs.github.io/pulsenet/) (built from `main` by the Pages workflow). In the repository: [requirements](docs/requirements.md), [threading model](docs/threading.md), [platform behaviour](docs/platforms.md), [Windows IOCP fallback design](docs/iocp-fallback.md) and [performance](docs/perf.md).
 
 **Status:** event loop, timers, descriptor watchers, TCP, UDP and multicast work on Linux (epoll), macOS (kqueue) and Windows (AFD, with MSVC or MinGW-w64); CI tests all three on every push. FreeBSD uses the kqueue backend but has no CI yet. `bench_perf` measures TCP and UDP latency and throughput; it fills a 1 Gbit/s link with one connection (see [performance](docs/perf.md)). Line coverage is about 95% on Linux.
 
@@ -41,7 +41,18 @@ int main() {
 }
 ```
 
-More in `examples/`: `echo_server`, `echo_client` (auto-reconnect) and `multicast_listener`.
+More in `examples/`:
+
+| Example | Shows |
+| --- | --- |
+| `echo_server`, `echo_client` | TCP server with an optional loop pool; client with auto-reconnect |
+| `line_server` | `DelimiterCodec` framing |
+| `chat_server`, `chat_client` | Broadcast to many connections; feeding stdin into the loop from another thread with `post()` |
+| `udp_ping` | UDP echo server and a client that measures round-trip time with a `Timer` |
+| `multicast_publisher`, `multicast_listener` | Sending to and receiving from a multicast group |
+| `timers` | One-shot, repeating, fixed-rate, restartable and rescheduled timers |
+
+What may be called from which thread is described in [the threading model](docs/threading.md).
 
 The main classes:
 
@@ -102,7 +113,7 @@ Every handle may be closed or destroyed inside any callback, including its own. 
 | `include/pulsenet/` | Public headers (installed) |
 | `src/` | Library sources |
 | `src/detail/poller.h` | Internal backend interface |
-| `src/backend/{epoll,kqueue,afd}/` | One readiness backend per platform |
+| `src/backend/{epoll,kqueue,afd,poll}/` | One readiness backend per platform, plus a portable `poll()` fallback |
 | `tests/` | Unit tests (doctest) |
 | `examples/`, `bench/` | Examples and benchmarks |
 | `mk/` | Platform detection and per-compiler settings |
@@ -117,9 +128,11 @@ make TOOLCHAIN=clang
 make examples && build/linux-gcc-c++11-release/bin/version
 make install PREFIX=$HOME/.local
 make info                     # show the resolved configuration
+make BACKEND=poll test        # POSIX: run the tests on the poll() fallback backend
+make format-check tidy        # clang-format and clang-tidy, as CI runs them
 ```
 
-Variables: `TOOLCHAIN` (`gcc`, `clang`, `msvc`), `CXX`, `CXXSTD` (`c++11` to `c++20`), `BUILD` (`release`, `debug`, `asan`, `tsan`, `perf`, `coverage`), `LTO=1`, `NATIVE=0`, `WERROR=0`, `BUILDDIR`, `PREFIX`, `DESTDIR`. Outputs go to `build/<platform>-<toolchain>-<std>-<build>/`.
+Variables: `TOOLCHAIN` (`gcc`, `clang`, `msvc`), `CXX`, `CXXSTD` (`c++11` to `c++20`), `BUILD` (`release`, `debug`, `asan`, `tsan`, `perf`, `coverage`), `LTO=1`, `NATIVE=0`, `WERROR=0`, `BACKEND=poll`, `BUILDDIR`, `PREFIX`, `DESTDIR`. Outputs go to `build/<platform>-<toolchain>-<std>-<build>/` (with `-poll` appended for the poll backend).
 
 On Windows, run GNU Make from MSYS2 `sh`: with MinGW-w64 GCC (`TOOLCHAIN=gcc`, the default), or with MSVC (`TOOLCHAIN=msvc`) from a Visual Studio developer prompt.
 

@@ -3,6 +3,7 @@
 #include "pulsenet/event_loop_thread.h"
 
 #include "detail/sys.h"
+#include "detail/thread_check.h"
 #include "detail/log.h"
 #include "detail/tcp_impl.h"
 
@@ -36,11 +37,11 @@ struct HandOff : detail::TcpOwner {
 
     std::mutex mutex;
     std::unordered_map<std::uint64_t, Entry> connections; // guarded by mutex
-    std::atomic<std::size_t> count; // handed off and not closed yet, in flight included
-    bool detached;                  // guarded by mutex: the server or its loop is gone
-    TcpServer::AcceptCallback acceptCb; // set before start(); read on every loop
-    void* server;                   // the TcpServer::Impl; touched only on the server's loop
-    EventManager* base;             // the server's loop
+    std::atomic<std::size_t> count;                       // handed off and not closed yet, in flight included
+    bool detached;                                        // guarded by mutex: the server or its loop is gone
+    TcpServer::AcceptCallback acceptCb;                   // set before start(); read on every loop
+    void* server;                                         // the TcpServer::Impl; touched only on the server's loop
+    EventManager* base;                                   // the server's loop
 
     void connectionEstablished(const TcpConnectionPtr&) override {}
     void connectFailed(const TcpConnectionPtr&, std::error_code) override {}
@@ -116,13 +117,11 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     void handleAccept();
     void newConnection(NativeHandle fd);
     void reportError(std::error_code ec);
-    bool recoverFromFdExhaustion();
+    int recoverFromFdExhaustion();
     void detachConnections();
     void handOffTo(EventManager& target, NativeHandle fd);
     void detachHandOff(bool closeConnections);
-    std::size_t totalConnections() const {
-        return connections.size() + handOff->count.load(std::memory_order_relaxed);
-    }
+    std::size_t totalConnections() const { return connections.size() + handOff->count.load(std::memory_order_relaxed); }
 
     void connectionEstablished(const TcpConnectionPtr&) override {}
     void connectFailed(const TcpConnectionPtr&, std::error_code) override {}
@@ -201,8 +200,7 @@ std::error_code TcpServer::Impl::start() {
 void TcpServer::Impl::stopListening() {
     if (listenFd != kInvalidHandle) {
         std::error_code ec;
-        PULSE_LOG(Info, "server", "stopped listening on %s",
-                  detail::localEndpoint(listenFd, ec).toString().c_str());
+        PULSE_LOG(Info, "server", "stopped listening on %s", detail::localEndpoint(listenFd, ec).toString().c_str());
     }
     watcher.stop();
     acceptLater.cancel();
@@ -239,8 +237,13 @@ void TcpServer::Impl::handleAccept() {
         if (ec.value() == EMFILE || ec.value() == ENFILE) {
             reportError(ec);
             if (!guard.alive) return;
-            if (!recoverFromFdExhaustion()) return;
-            continue;
+            const int recovered = recoverFromFdExhaustion();
+            if (recovered > 0) continue;
+            // The backlog is empty: wait for the next connection. Without the
+            // rearm, backends that suspend a reported direction (poll, AFD)
+            // would never report the listener again.
+            if (recovered == 0) watcher.rearm(IoEvents::Readable);
+            return;
         }
         if (ec.value() == ECONNABORTED || ec.value() == EPROTO || ec.value() == EINTR) continue;
 #else
@@ -254,18 +257,21 @@ void TcpServer::Impl::handleAccept() {
 // TS-05: free the reserve descriptor, accept the pending connection and close
 // it at once (the peer sees a reset rather than hanging in the backlog), then
 // take the reserve back. Without this an edge-triggered listener would stall.
-bool TcpServer::Impl::recoverFromFdExhaustion() {
+// Returns 1 if a connection was dropped, 0 if none was waiting, -1 if there
+// is no reserve to free.
+int TcpServer::Impl::recoverFromFdExhaustion() {
 #if defined(PULSE_PLATFORM_POSIX)
-    if (reserveFd < 0) return false;
+    if (reserveFd < 0) return -1;
     ::close(reserveFd);
     reserveFd = -1;
     std::error_code ec;
     NativeHandle fd = detail::acceptSocket(listenFd, nullptr, ec);
     if (fd != kInvalidHandle) detail::closeSocket(fd);
     reserveFd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-    return fd != kInvalidHandle;
+    if (fd != kInvalidHandle) return 1;
+    return detail::wouldBlock(ec) ? 0 : -1;
 #else
-    return false;
+    return -1;
 #endif
 }
 
@@ -316,9 +322,9 @@ void TcpServer::Impl::handOffTo(EventManager& target, NativeHandle fd) {
     target.post([pending, sharedHandlers, connectionOptions] {
         EventManager& here = *EventManager::current();
         std::shared_ptr<HandOff> h = pending->handOff;
-        std::shared_ptr<TcpConnectionImpl> conn = std::make_shared<TcpConnectionImpl>(
-            here, pending->release(), TcpState::Connected, connectionOptions, sharedHandlers,
-            static_cast<detail::TcpOwner*>(h.get()));
+        std::shared_ptr<TcpConnectionImpl> conn =
+            std::make_shared<TcpConnectionImpl>(here, pending->release(), TcpState::Connected, connectionOptions,
+                                                sharedHandlers, static_cast<detail::TcpOwner*>(h.get()));
         conn->ownerKeepAlive_ = h;
         std::error_code ec = conn->start();
         {
@@ -338,8 +344,8 @@ void TcpServer::Impl::handOffTo(EventManager& target, NativeHandle fd) {
             HandOff::Entry entry = {conn, &here};
             h->connections[conn->id_] = entry;
         }
-        PULSE_LOG(Debug, "server", "#%llu accepted from %s, on a pool loop",
-                  static_cast<unsigned long long>(conn->id_), conn->peer_.toString().c_str());
+        PULSE_LOG(Debug, "server", "#%llu accepted from %s, on a pool loop", static_cast<unsigned long long>(conn->id_),
+                  conn->peer_.toString().c_str());
         if (h->acceptCb) {
             TcpConnectionPtr ptr = conn;
             const bool keep = h->acceptCb(ptr);
@@ -404,19 +410,50 @@ TcpServer::TcpServer(EventManager& loop, const Endpoint& listenOn, const TcpServ
 
 TcpServer::~TcpServer() { delete impl_; }
 
-void TcpServer::onAccept(AcceptCallback cb) { impl_->handOff->acceptCb = std::move(cb); }
-void TcpServer::setLoopPool(EventLoopThreadPool& pool) { impl_->pool = &pool; }
-void TcpServer::onData(TcpDataCallback cb) { impl_->handlers->onData = std::move(cb); }
-void TcpServer::onWriteComplete(TcpConnectionCallback cb) { impl_->handlers->onWriteComplete = std::move(cb); }
-void TcpServer::onHighWatermark(TcpHighWatermarkCallback cb) { impl_->handlers->onHighWatermark = std::move(cb); }
-void TcpServer::onPeerShutdown(TcpConnectionCallback cb) { impl_->handlers->onPeerShutdown = std::move(cb); }
-void TcpServer::onClose(TcpCloseCallback cb) { impl_->handlers->onClose = std::move(cb); }
-void TcpServer::onAcceptError(ErrorCallback cb) { impl_->acceptErrorCb = std::move(cb); }
+void TcpServer::onAccept(AcceptCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handOff->acceptCb = std::move(cb);
+}
+void TcpServer::setLoopPool(EventLoopThreadPool& pool) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->pool = &pool;
+}
+void TcpServer::onData(TcpDataCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onData = std::move(cb);
+}
+void TcpServer::onWriteComplete(TcpConnectionCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onWriteComplete = std::move(cb);
+}
+void TcpServer::onHighWatermark(TcpHighWatermarkCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onHighWatermark = std::move(cb);
+}
+void TcpServer::onPeerShutdown(TcpConnectionCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onPeerShutdown = std::move(cb);
+}
+void TcpServer::onClose(TcpCloseCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->handlers->onClose = std::move(cb);
+}
+void TcpServer::onAcceptError(ErrorCallback cb) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->acceptErrorCb = std::move(cb);
+}
 
-std::error_code TcpServer::start() { return impl_->start(); }
-void TcpServer::stop() { impl_->stopListening(); }
+std::error_code TcpServer::start() {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    return impl_->start();
+}
+void TcpServer::stop() {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->stopListening();
+}
 
 void TcpServer::closeAll() {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     std::vector<TcpConnectionPtr> list;
     for (std::unordered_map<std::uint64_t, TcpConnectionPtr>::iterator it = impl_->connections.begin();
          it != impl_->connections.end(); ++it)
@@ -437,9 +474,13 @@ void TcpServer::closeAll() {
     }
 }
 
-bool TcpServer::listening() const noexcept { return impl_->listenFd != kInvalidHandle; }
+bool TcpServer::listening() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    return impl_->listenFd != kInvalidHandle;
+}
 
 Endpoint TcpServer::localEndpoint() const {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     if (impl_->listenFd == kInvalidHandle) return impl_->endpoint;
     std::error_code ec;
     return detail::localEndpoint(impl_->listenFd, ec);

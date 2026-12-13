@@ -153,7 +153,7 @@ TEST_CASE("TCP lifecycle records: listen, accept, close, stop") {
         client.disconnect();
         REQUIRE(runUntil(loop, [&] { return server.connectionCount() == 0; }));
     }
-    CHECK(cap.count("server", "listening on 127.0.0.1:") == 2); // started, then stopped
+    CHECK(cap.count("server", "listening on 127.0.0.1:") == 2);          // started, then stopped
     CHECK(cap.count("server", "stopped listening on 127.0.0.1:0") == 0); // the real port, not 0
     CHECK(cap.count("server", "accepted from 127.0.0.1:") == 1);
     CHECK(cap.count("tcp", "closed") == 2); // both ends
@@ -207,7 +207,8 @@ TEST_CASE("accept errors and malformed frames are logged at Warn") {
     small.lengthSize = 1;
     small.maxFrameSize = 4;
     pulse::TcpServer strict(loop, kLoopback);
-    strict.onData(pulse::framed(pulse::LengthPrefixCodec(small), [](const pulse::TcpConnectionPtr&, pulse::ByteView) {}));
+    strict.onData(
+        pulse::framed(pulse::LengthPrefixCodec(small), [](const pulse::TcpConnectionPtr&, pulse::ByteView) {}));
     REQUIRE(ok(strict.start()));
     pulse::TcpClient bad(loop, pulse::Endpoint("127.0.0.1", strict.localEndpoint().port()));
     bad.onConnect([](const pulse::TcpConnectionPtr& c) { c->send(pulse::ByteView("\x09", 1)); });
@@ -234,8 +235,7 @@ TEST_CASE("an exception escaping a callback is logged at Error, then handled (CC
 
 #if PULSE_HAS_EXCEPTIONS
 TEST_CASE("a sink that throws does not break logging") {
-    pulse::setLogSink([](const pulse::LogRecord&) { throw std::runtime_error("sink failed"); },
-                      pulse::LogLevel::Trace);
+    pulse::setLogSink([](const pulse::LogRecord&) { throw std::runtime_error("sink failed"); }, pulse::LogLevel::Trace);
     pulse::logf(pulse::LogLevel::Error, "app", "survives");
     pulse::setLogSink(pulse::LogSink());
 }

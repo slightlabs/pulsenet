@@ -99,7 +99,7 @@ Three classes cover TCP: `TcpServer` listens and accepts, `TcpConnection` carrie
 
 | ID | Requirement | Priority |
 | --- | --- | --- |
-| TS-01 | Bind and listen on an IPv4 or IPv6 address and port; port 0 picks an ephemeral port, readable via `localAddress()`. | Must |
+| TS-01 | Bind and listen on an IPv4 or IPv6 address and port; port 0 picks an ephemeral port, readable via `localEndpoint()`. | Must |
 | TS-02 | Options: `SO_REUSEADDR`, `SO_REUSEPORT`, backlog, `IPV6_V6ONLY`. | Must |
 | TS-03 | `onAccept(conn)` callback per new connection; returning false or calling `close()` rejects it. | Must |
 | TS-04 | Accept loop drains all pending connections per readiness event, bounded by EM-11. | Must |
@@ -182,7 +182,7 @@ Thread affinity, safe lifetimes and explicit error codes apply to every class; b
 | CC-05 | Buffers | Optional framing codecs: length-prefixed (1/2/4/8 bytes, endianness), delimiter-based, fixed size. | Should |
 | CC-06 | Buffers | Pluggable allocator or buffer pool to avoid heap allocation on the hot path. | Could |
 | CC-07 | Errors | Callbacks receive `std::error_code`; constructors and setup calls may throw `std::system_error` or offer `error_code` overloads. | Must |
-| CC-08 | Errors | An exception escaping a user callback is caught, logged and passed to a loop-level `onUnhandledException` hook; default policy terminates. | Must |
+| CC-08 | Errors | An exception escaping a user callback is caught, logged and passed to a loop-level handler (`EventManager::setUnhandledExceptionHandler()`); default policy terminates. | Must |
 | CC-09 | Errors | `SIGPIPE` never kills the process (`MSG_NOSIGNAL` / `SO_NOSIGPIPE`). | Must |
 | CC-10 | Lifetime | Connections are held by `std::shared_ptr`; callbacks receive a shared pointer so a connection outlives its callback. Servers, clients, timers and UDP sockets are owned by the user (RAII); their destructor unregisters them. | Must |
 | CC-11 | Lifetime | Destroying an `EventManager` with live handles closes them and fires their close callbacks once. | Must |
@@ -208,7 +208,7 @@ The targets below are starting proposals for v1 on Linux x86-64 and should be co
 | NF-10 | Quality | Line coverage at least 85% for core classes; clang-tidy and clang-format enforced in CI. |
 | NF-11 | Documentation | Doxygen API reference, a threading-model guide, a per-platform behaviour guide, and examples: echo server, chat client, UDP ping, multicast publisher/subscriber, timers. |
 | NF-12 | Versioning | Semantic versioning; the shared library soname (or DLL name) follows the major version; ABI stability not promised before 1.0. |
-| NF-13 | Licence | To be decided (MIT, BSD-3 or Apache-2.0 suggested). |
+| NF-13 | Licence | MIT. |
 
 ## Performance requirements
 
@@ -292,55 +292,71 @@ Pulse builds with GNU Make alone and ships as a Conan package; no CMake or autot
 | BP-11 | CI matrix: Linux (oldest and newest GCC and Clang), macOS (Apple Clang), Windows (MSVC and MinGW-w64), each at C++11, 14, 17 and 20, in release and sanitizer builds where the toolchain has them; the Conan package is built with both Conan 1.x and Conan 2. | Must |
 | BP-12 | Every installed name uses `pulsenet` (headers, library files, pkg-config, Conan package), because PulseAudio already installs `libpulse` and `include/pulse/` on most Linux systems. The project is still called Pulse and the C++ namespace stays `pulse::`. | Must |
 
-## Illustrative API sketch
+## API sketch
 
-The sketch shows the intended shape of the public API; names and signatures are not final.
+The v1 public API, abridged; the [API reference](https://slightlabs.github.io/pulsenet/) has every class. `Function` is Pulse's small-buffer callable (PF-05), used in place of `std::function`.
 
 ```cpp
 namespace pulse {
 
 class EventManager {
 public:
-    EventManager();                       // binds to the calling thread
+    explicit EventManager(const EventManagerOptions& = EventManagerOptions()); // binds to the calling thread
     static EventManager* current();
     void run();
-    bool runOnce(std::chrono::milliseconds timeout);
-    void stop();                          // any thread
-    void post(std::function<void()> task);     // any thread
-    void dispatch(std::function<void()> task); // any thread
-    TimerHandle runAfter(std::chrono::nanoseconds d, std::function<void()> cb);
-    TimerHandle runEvery(std::chrono::nanoseconds i, std::function<void()> cb);
+    bool runOnce(std::chrono::nanoseconds timeout);
+    void stop();                                  // any thread
+    void post(Task task);                         // any thread
+    void dispatch(Task task);                     // any thread
+    TimerHandle runAfter(std::chrono::nanoseconds delay, Task cb);
+    TimerHandle runEvery(std::chrono::nanoseconds interval, Task cb, TimerMode = TimerMode::FixedDelay);
+    void setUnhandledExceptionHandler(Function<void(std::exception_ptr)>);
+};
+
+class EventLoopThreadPool {                       // CC-03
+public:
+    EventLoopThreadPool(EventManager& base, std::size_t threads);
+    void start();
+    EventManager& next();                         // round robin
 };
 
 class TcpServer {
 public:
-    TcpServer(EventManager&, Endpoint listenOn, TcpServerOptions = {});
-    void onAccept(std::function<void(const TcpConnectionPtr&)>);
-    void onData(std::function<void(const TcpConnectionPtr&, Buffer&)>);
-    void onClose(std::function<void(const TcpConnectionPtr&, std::error_code)>);
+    TcpServer(EventManager&, const Endpoint& listenOn, const TcpServerOptions& = TcpServerOptions());
+    void setLoopPool(EventLoopThreadPool&);       // TS-07, optional
+    void onAccept(Function<bool(const TcpConnectionPtr&)>); // false rejects
+    void onData(Function<void(const TcpConnectionPtr&, Buffer&)>);
+    void onClose(Function<void(const TcpConnectionPtr&, std::error_code)>);
     std::error_code start();
     void stop();
+    Endpoint localEndpoint() const;
 };
 
 class TcpClient {
 public:
-    TcpClient(EventManager&, Endpoint remote, TcpClientOptions = {});
-    void onConnect(std::function<void(const TcpConnectionPtr&)>);
-    void onConnectError(std::function<void(std::error_code)>);
-    void onData(std::function<void(const TcpConnectionPtr&, Buffer&)>);
+    TcpClient(EventManager&, const Endpoint& remote, const TcpClientOptions& = TcpClientOptions());
+    void onConnect(Function<void(const TcpConnectionPtr&)>);
+    void onConnectError(Function<void(std::error_code)>);
+    void onData(Function<void(const TcpConnectionPtr&, Buffer&)>);
     void connect();
     void disconnect();
 };
 
 class UdpSocket {
 public:
-    UdpSocket(EventManager&, UdpOptions = {});
-    std::error_code bind(Endpoint local);
-    std::error_code joinGroup(IpAddress group, Interface itf = {});
-    std::error_code joinSourceGroup(IpAddress group, IpAddress source, Interface itf = {});
-    void onDatagram(std::function<void(UdpSocket&, ByteView, const Endpoint& from)>);
+    UdpSocket(EventManager&, const UdpOptions& = UdpOptions());
+    std::error_code bind(const Endpoint& local);
+    std::error_code joinGroup(const IpAddress& group, const Interface& itf = Interface());
+    std::error_code joinSourceGroup(const IpAddress& group, const IpAddress& source, const Interface& itf = Interface());
+    void onDatagram(Function<void(UdpSocket&, const Datagram&)>); // data, from, destination, truncated
     std::error_code sendTo(const Endpoint& to, ByteView data);
 };
+
+// Framing (CC-05): LengthPrefixCodec, DelimiterCodec, FixedSizeCodec.
+template <class Codec, class OnFrame> TcpDataCallback framed(const Codec&, OnFrame);
+
+// Logging hooks (CC-13).
+void setLogSink(LogSink sink, LogLevel minLevel = LogLevel::Info);
 
 } // namespace pulse
 ```
@@ -351,7 +367,7 @@ pulse::EventManager loop;
 
 pulse::TcpServer server(loop, pulse::Endpoint("0.0.0.0", 9000));
 server.onData([](const pulse::TcpConnectionPtr& conn, pulse::Buffer& buf) {
-    conn->send(buf.retrieveAll());
+    conn->send(buf);
 });
 server.start();
 
@@ -362,8 +378,8 @@ opts.reuseAddress = true;
 pulse::UdpSocket feed(loop, opts);
 feed.bind(pulse::Endpoint("0.0.0.0", 30001));
 feed.joinGroup(pulse::IpAddress("239.1.1.1"), pulse::Interface::byName("eth0"));
-feed.onDatagram([](pulse::UdpSocket&, pulse::ByteView data, const pulse::Endpoint& from) {
-    /* handle */
+feed.onDatagram([](pulse::UdpSocket&, const pulse::Datagram& d) {
+    /* d.data, d.from */
 });
 
 loop.run();
@@ -383,16 +399,42 @@ These items are excluded from v1 but the design must not block them.
 
 ## Open questions
 
-Each answer below changes scope or design and should be settled before implementation starts.
+Settled during implementation:
 
-- [ ] Is FreeBSD needed in v1, and is Windows on ARM64 in scope?
-- [ ] Should accepted connections be spread across a loop pool (TS-07), or does every server keep its connections on its own thread?
+- [x] Loop pool (TS-07): optional. Connections stay on the server's loop unless `TcpServer::setLoopPool()` is called.
+- [x] UDP sends that would block: queued by default (`UdpSendPolicy::Queue`, bounded by `sendQueueLimit`); `UdpSendPolicy::Drop` is available.
+- [x] Exceptions: both. Errors on the I/O path are `std::error_code`; builds with `-fno-exceptions` work (PF-12).
+- [x] Licence: MIT.
+- [x] IPv4 and IPv6 multicast, any-source and source-specific: all implemented.
+
+Still open:
+
+- [ ] Is FreeBSD needed in v1 with its own CI, and is Windows on ARM64 in scope? (FreeBSD builds with the kqueue backend but is not tested in CI.)
 - [ ] What are the real latency and throughput targets, and which workload sets them (market data, telemetry, RPC)?
 - [ ] Is TLS needed in v1?
-- [ ] Which multicast networks are in use: IPv4 only or IPv6 too, and is source-specific multicast required?
-- [ ] Should UDP sends that would block be queued or dropped by default?
-- [ ] Exceptions or `error_code` only (for example, builds with `-fno-exceptions`)?
-- [ ] Which licence?
+
+## Implementation status
+
+Requirements not yet met, as of Dec 13, 2026. Everything else is implemented and tested.
+
+| ID | Priority | Gap |
+| --- | --- | --- |
+| PF-13 | Must | No comparison benchmarks against Boost.Asio or libevent and no 5% regression gate in CI. |
+| PF-07, NF-07 | Must | No batch-send API; `sendmmsg` is used only to flush queued datagrams. 1 M datagrams/s per loop not demonstrated (receive reached about 0.5 M/s, sender-limited). |
+| PF-01 | Must | Queued UDP datagrams are copied into heap strings; a flush allocates its message arrays. |
+| NF-02 | Must | Oldest compilers (GCC 4.8.5, Clang 3.4, MSVC 2015) not tested; MSVC is tested at C++14 and C++20 only. |
+| NF-06 | Must | Library-added latency not isolated on a modern server; loopback p50 round trip is 22 µs on a 2013 laptop CPU, kernel included. |
+| NF-09 | Must | ASan, UBSan and TSan run in CI; Valgrind and the MSVC debug heap do not. |
+| BP-08, BP-09, BP-11 | Must | CI builds the Conan package with Conan 2 only; Linux CI covers current compilers only; no Linux ARM64. |
+| BP-10 | Must | CI downloads doctest directly; Google Benchmark, Boost.Asio and libevent are not set up. |
+| PL-08 | Must | The IOCP fallback design is written ([docs/iocp-fallback.md](iocp-fallback.md)); CI runs only the current Windows Server image, not every supported Windows release. |
+| TC-08 | Should | The idle timeout closes the connection; there is no notify-only mode. |
+| TL-03 | Should | A client can bind a local address and port, not an interface by name. |
+| TM-06 | Should | Timer heap is O(log n); tested with 1,000 timers, not 100,000. |
+| PF-08 | Should | No per-loop buffer or connection pools. |
+| PF-10 | Should | No CPU affinity for loop threads and no `SO_BUSY_POLL`. |
+| NF-01 | — | No FreeBSD CI. |
+| EM-13, TM-07, UD-08, MC-08, CC-06, CC-14, PF-11, PL-06 | Could | Not implemented (CC-14: byte counters only). |
 
 ## Acceptance criteria and test plan
 

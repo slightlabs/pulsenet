@@ -25,9 +25,8 @@ class TimerQueue {
 public:
     struct Node {
         Node()
-            : deadline(0), interval(0), seq(0), generation(0), heapIndex(-1), allocated(false),
-              periodic(false), fixedRate(false), owned(false), firing(false), releasePending(false),
-              hasPendingCallback(false) {}
+            : deadline(0), interval(0), seq(0), generation(0), heapIndex(-1), allocated(false), periodic(false),
+              fixedRate(false), owned(false), firing(false), releasePending(false), hasPendingCallback(false) {}
 
         Nanos deadline;
         Nanos interval; // period, or the delay of a one-shot timer

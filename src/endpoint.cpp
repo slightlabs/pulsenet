@@ -140,7 +140,7 @@ std::uint32_t IpAddress::toV4() const noexcept {
 
 std::string IpAddress::toString() const {
     char buf[INET6_ADDRSTRLEN + 16];
-    detail::initSockets();
+    (void)detail::initSockets(); // inet_ntop reports a failure below
     if (::inet_ntop(isV4() ? AF_INET : AF_INET6, const_cast<unsigned char*>(bytes_), buf, sizeof buf) == nullptr)
         return std::string();
     std::string s(buf);
@@ -245,8 +245,8 @@ template <class F> bool forEachAddress(F match) {
     for (int attempt = 0; attempt < 3; ++attempt) {
         IP_ADAPTER_ADDRESSES* list = static_cast<IP_ADAPTER_ADDRESSES*>(std::malloc(size));
         if (list == nullptr) return false;
-        const ULONG rc = ::GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, nullptr,
-                                                list, &size);
+        const ULONG rc =
+            ::GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, nullptr, list, &size);
         if (rc == ERROR_BUFFER_OVERFLOW) {
             std::free(list);
             continue;
@@ -255,8 +255,8 @@ template <class F> bool forEachAddress(F match) {
         if (rc == NO_ERROR) {
             for (IP_ADAPTER_ADDRESSES* a = list; a != nullptr && !found; a = a->Next) {
                 for (IP_ADAPTER_UNICAST_ADDRESS* u = a->FirstUnicastAddress; u != nullptr && !found; u = u->Next) {
-                    found = match(static_cast<unsigned>(a->IfIndex),
-                                  detail::fromSockaddr(u->Address.lpSockaddr).address());
+                    found =
+                        match(static_cast<unsigned>(a->IfIndex), detail::fromSockaddr(u->Address.lpSockaddr).address());
                 }
             }
         }

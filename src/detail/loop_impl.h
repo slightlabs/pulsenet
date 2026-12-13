@@ -63,8 +63,8 @@ struct EventManager::Impl {
     detail::PollEvent* dispatchEvents;
     int dispatchCount;
     int dispatchIndex;
-    IoWatcher* currentWatcher;     // watcher whose callback is running
-    bool currentWatcherDestroyed;  // ...and it was destroyed inside it
+    IoWatcher* currentWatcher;    // watcher whose callback is running
+    bool currentWatcherDestroyed; // ...and it was destroyed inside it
 
     detail::TimerQueue timers;
     std::vector<detail::TimerQueue::Expired> expired;
@@ -81,7 +81,7 @@ struct EventManager::Impl {
 
     IoWatcher* watchers; // every IoWatcher bound to this loop
     std::size_t activeWatchers;
-    Timer* ownedTimers;  // every pulse::Timer bound to this loop
+    Timer* ownedTimers; // every pulse::Timer bound to this loop
     detail::LoopResource* resources;
 
     Function<void(std::exception_ptr)> exceptionHandler;
@@ -105,7 +105,7 @@ struct EventManager::Impl {
         f();
 #endif
     }
-    void handleException(std::exception_ptr ep);
+    void handleException(const std::exception_ptr& ep);
 
     // Watchers
     void linkWatcher(IoWatcher* w);

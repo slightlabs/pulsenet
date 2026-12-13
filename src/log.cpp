@@ -43,7 +43,7 @@ void deliver(LogLevel level, const char* component, const char* text, std::size_
 #if PULSE_HAS_EXCEPTIONS
     try {
         (*sink)(r);
-    } catch (...) {
+    } catch (...) { // NOLINT(bugprone-empty-catch)
         // A failing sink must not take the event loop down with it.
     }
 #else

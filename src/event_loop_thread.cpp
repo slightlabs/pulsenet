@@ -97,7 +97,7 @@ struct EventLoopThreadPool::Impl {
     EventManager* base;
     std::size_t count;
     EventManagerOptions options;
-    std::vector<std::unique_ptr<EventLoopThread> > threads;
+    std::vector<std::unique_ptr<EventLoopThread>> threads;
     std::vector<EventManager*> loops;
     std::atomic<std::size_t> next;
     std::atomic<bool> started;

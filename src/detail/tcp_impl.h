@@ -82,9 +82,9 @@ public:
 
     bool readPaused_;
     bool readScheduled_;
-    bool peerShutdown_;       // the peer half-closed (read returned 0)
-    bool shutdownRequested_;  // half-close once the queue is flushed
-    bool writeShutdown_;      // our side is half-closed
+    bool peerShutdown_;         // the peer half-closed (read returned 0)
+    bool shutdownRequested_;    // half-close once the queue is flushed
+    bool writeShutdown_;        // our side is half-closed
     bool writeCompletePending_; // a deferred onWriteComplete is posted
     bool redeliver_;            // resumeRead() with bytes left in input_
 

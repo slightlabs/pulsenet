@@ -62,9 +62,9 @@ struct PulseObjectAttributes {
 typedef VOID(NTAPI* PulseIoApcRoutine)(PVOID, PulseIoStatusBlock*, ULONG);
 
 typedef PulseNtStatus(NTAPI* NtCreateFileFn)(PHANDLE, ACCESS_MASK, PulseObjectAttributes*, PulseIoStatusBlock*,
-                                              PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
+                                             PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 typedef PulseNtStatus(NTAPI* NtDeviceIoControlFileFn)(HANDLE, HANDLE, PulseIoApcRoutine, PVOID, PulseIoStatusBlock*,
-                                                       ULONG, PVOID, ULONG, PVOID, ULONG);
+                                                      ULONG, PVOID, ULONG, PVOID, ULONG);
 typedef PulseNtStatus(NTAPI* NtCancelIoFileExFn)(HANDLE, PulseIoStatusBlock*, PulseIoStatusBlock*);
 typedef ULONG(NTAPI* RtlNtStatusToDosErrorFn)(PulseNtStatus);
 
@@ -113,8 +113,8 @@ const NtApi& ntApi() {
         std::memset(&a, 0, sizeof a);
         HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
         if (ntdll != nullptr) {
-            a.createFile = reinterpret_cast<NtCreateFileFn>(
-                reinterpret_cast<void*>(::GetProcAddress(ntdll, "NtCreateFile")));
+            a.createFile =
+                reinterpret_cast<NtCreateFileFn>(reinterpret_cast<void*>(::GetProcAddress(ntdll, "NtCreateFile")));
             a.deviceIoControlFile = reinterpret_cast<NtDeviceIoControlFileFn>(
                 reinterpret_cast<void*>(::GetProcAddress(ntdll, "NtDeviceIoControlFile")));
             a.cancelIoFileEx = reinterpret_cast<NtCancelIoFileExFn>(
@@ -154,8 +154,9 @@ const ULONG_PTR kWakeKey = 1;
 // is in flight, so a removed socket's state lives on until its cancelled
 // request completes.
 struct SockState {
-    SockState() : socket(INVALID_SOCKET), base(INVALID_SOCKET), context(nullptr), interest(0), suspended(0),
-                  pending(false), pendingEvents(0), removed(false), queued(false) {
+    SockState()
+        : socket(INVALID_SOCKET), base(INVALID_SOCKET), context(nullptr), interest(0), suspended(0), pending(false),
+          pendingEvents(0), removed(false), queued(false) {
         std::memset(&iosb, 0, sizeof iosb);
         std::memset(&info, 0, sizeof info);
     }
@@ -165,9 +166,9 @@ struct SockState {
     SOCKET socket;
     SOCKET base;
     void* context;
-    unsigned interest;  // PollFlags, including kPollEdgeTriggered
-    unsigned suspended; // edge-triggered directions waiting for rearm()
-    bool pending;       // a poll request is in flight
+    unsigned interest;   // PollFlags, including kPollEdgeTriggered
+    unsigned suspended;  // edge-triggered directions waiting for rearm()
+    bool pending;        // a poll request is in flight
     ULONG pendingEvents; // AFD events of the request in flight
     bool removed;
     bool queued; // in the update queue
@@ -246,9 +247,9 @@ public:
         attrs.Attributes = 0x40; // OBJ_CASE_INSENSITIVE
         PulseIoStatusBlock iosb;
         std::memset(&iosb, 0, sizeof iosb);
-        const PulseNtStatus status = ntApi().createFile(&afd_, SYNCHRONIZE, &attrs, &iosb, nullptr, 0,
-                                                        FILE_SHARE_READ | FILE_SHARE_WRITE, 1 /* FILE_OPEN */, 0,
-                                                        nullptr, 0);
+        const PulseNtStatus status =
+            ntApi().createFile(&afd_, SYNCHRONIZE, &attrs, &iosb, nullptr, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               1 /* FILE_OPEN */, 0, nullptr, 0);
         if (!ntSuccess(status)) {
             afd_ = INVALID_HANDLE_VALUE;
             return ntError(status);
@@ -453,8 +454,8 @@ private:
         state->info.Handles[0].Events = events;
         state->iosb.Status = kStatusPending;
         const PulseNtStatus status =
-            ntApi().deviceIoControlFile(afd_, nullptr, nullptr, &state->iosb, &state->iosb, kIoctlAfdPoll,
-                                        &state->info, sizeof state->info, &state->info, sizeof state->info);
+            ntApi().deviceIoControlFile(afd_, nullptr, nullptr, &state->iosb, &state->iosb, kIoctlAfdPoll, &state->info,
+                                        sizeof state->info, &state->info, sizeof state->info);
         if (status == kStatusSuccess || status == kStatusPending) {
             // Completes through the port either way.
             state->pending = true;

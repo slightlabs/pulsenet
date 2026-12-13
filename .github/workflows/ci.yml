@@ -13,18 +13,23 @@ env:
 
 jobs:
   linux:
-    name: Linux ${{ matrix.toolchain }} ${{ matrix.std }} ${{ matrix.build }}
+    name: Linux ${{ matrix.toolchain }} ${{ matrix.std }} ${{ matrix.build }} ${{ matrix.backend }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - { toolchain: gcc, std: c++11, build: release }
+          - { toolchain: gcc, std: c++14, build: release }
           - { toolchain: gcc, std: c++20, build: release }
           - { toolchain: gcc, std: c++11, build: asan }
           - { toolchain: gcc, std: c++11, build: tsan }
           - { toolchain: clang, std: c++11, build: release }
+          - { toolchain: clang, std: c++14, build: release }
           - { toolchain: clang, std: c++17, build: asan }
+          - { toolchain: clang, std: c++20, build: release }
+          # The portable poll() backend (EM-12), with sanitizers.
+          - { toolchain: gcc, std: c++11, build: asan, backend: poll }
     steps:
       - uses: actions/checkout@v4
       - name: Fetch doctest
@@ -32,17 +37,19 @@ jobs:
           mkdir -p third_party/doctest
           curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
       - name: Build and test
-        run: make -j4 test examples bench-build TOOLCHAIN=${{ matrix.toolchain }} CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE=$PWD/third_party
+        run: make -j4 test examples bench-build TOOLCHAIN=${{ matrix.toolchain }} CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} ${{ matrix.backend && format('BACKEND={0}', matrix.backend) || '' }} DOCTEST_INCLUDE=$PWD/third_party
 
   macos:
-    name: macOS clang ${{ matrix.std }} ${{ matrix.build }}
+    name: macOS clang ${{ matrix.std }} ${{ matrix.build }} ${{ matrix.backend }}
     runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - { std: c++11, build: release }
+          - { std: c++14, build: release }
           - { std: c++17, build: asan }
+          - { std: c++11, build: asan, backend: poll }
     steps:
       - uses: actions/checkout@v4
       - name: Fetch doctest
@@ -50,7 +57,7 @@ jobs:
           mkdir -p third_party/doctest
           curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
       - name: Build and test
-        run: make -j4 test examples bench-build CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE=$PWD/third_party
+        run: make -j4 test examples bench-build CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} ${{ matrix.backend && format('BACKEND={0}', matrix.backend) || '' }} DOCTEST_INCLUDE=$PWD/third_party
 
   windows-mingw:
     name: Windows MinGW-w64 ${{ matrix.std }}
@@ -58,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        std: [c++11, c++17]
+        std: [c++11, c++14, c++17]
     defaults:
       run:
         shell: msys2 {0}
@@ -108,6 +115,35 @@ jobs:
         run: |
           make -j4 test examples bench-build TOOLCHAIN=msvc CXXSTD=${{ matrix.std }} DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
             MSVC_LINK="$(cygpath -u "$MSVC_LINK")" MSVC_LIB="$(cygpath -u "$MSVC_LIB")"
+
+  lint:
+    name: clang-format and clang-tidy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM 18 tools
+        run: sudo apt-get update && sudo apt-get install -y clang-format-18 clang-tidy-18
+      - name: clang-format
+        run: make format-check CLANG_FORMAT=clang-format-18
+      - name: clang-tidy (epoll and poll backends)
+        run: |
+          make tidy CLANG_TIDY=clang-tidy-18
+          make tidy CLANG_TIDY=clang-tidy-18 BACKEND=poll
+
+  no-rtti:
+    name: No RTTI, no exceptions (PF-12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch doctest
+        run: |
+          mkdir -p third_party/doctest
+          curl -fsSL "https://raw.githubusercontent.com/doctest/doctest/${DOCTEST_VERSION}/doctest/doctest.h" -o third_party/doctest/doctest.h
+      - name: Library, examples and benchmark without RTTI or exceptions
+        run: make -j4 all examples bench-build BUILDDIR=build/noexc CXXFLAGS="-fno-rtti -fno-exceptions"
+      - name: Tests without RTTI
+        # The tests themselves use exceptions, so only RTTI is off here.
+        run: make -j4 test BUILDDIR=build/nortti CXXFLAGS="-fno-rtti" DOCTEST_INCLUDE=$PWD/third_party
 
   perf:
     name: Perf build (-O3, LTO) and loopback suite

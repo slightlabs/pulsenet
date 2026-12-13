@@ -23,22 +23,22 @@ namespace pulse {
 
 enum class error {
     // 0 is reserved for "no error".
-    not_supported = 1,     // option or feature missing on this platform (PL-04)
-    loop_already_exists,   // a second EventManager on one thread (EM-01)
-    not_connected,         // send() outside the Connected state
-    message_truncated,     // datagram larger than the receive buffer (UD-06)
-    connect_timeout,       // TcpClient connect timeout expired (TL-02)
-    send_queue_full,       // UDP send queue limit reached (UD-03)
-    no_event_manager,      // the handle's EventManager has been destroyed
-    already_started,       // start() on a handle that is already active
-    loop_destroyed,        // closed because its EventManager was destroyed (CC-11)
-    idle_timeout,          // TcpConnection idle timeout expired (TC-08)
-    invalid_address,       // text is not a numeric IPv4/IPv6 address or endpoint
-    interface_not_found,   // no network interface matches (MC-03)
-    not_open,              // the socket has not been opened (bound or connected) yet
-    too_many_connections,  // TcpServer connection limit reached (TS-06)
-    frame_too_large,       // a frame is over the codec's maxFrameSize (CC-05)
-    invalid_frame,         // malformed frame, or a payload the codec cannot frame (CC-05)
+    not_supported = 1,    // option or feature missing on this platform (PL-04)
+    loop_already_exists,  // a second EventManager on one thread (EM-01)
+    not_connected,        // send() outside the Connected state
+    message_truncated,    // datagram larger than the receive buffer (UD-06)
+    connect_timeout,      // TcpClient connect timeout expired (TL-02)
+    send_queue_full,      // UDP send queue limit reached (UD-03)
+    no_event_manager,     // the handle's EventManager has been destroyed
+    already_started,      // start() on a handle that is already active
+    loop_destroyed,       // closed because its EventManager was destroyed (CC-11)
+    idle_timeout,         // TcpConnection idle timeout expired (TC-08)
+    invalid_address,      // text is not a numeric IPv4/IPv6 address or endpoint
+    interface_not_found,  // no network interface matches (MC-03)
+    not_open,             // the socket has not been opened (bound or connected) yet
+    too_many_connections, // TcpServer connection limit reached (TS-06)
+    frame_too_large,      // a frame is over the codec's maxFrameSize (CC-05)
+    invalid_frame,        // malformed frame, or a payload the codec cannot frame (CC-05)
 };
 
 enum class errc {

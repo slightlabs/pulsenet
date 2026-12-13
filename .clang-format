@@ -1,10 +1,14 @@
 BasedOnStyle: LLVM
 Standard: c++11
 IndentWidth: 4
-ColumnLimit: 110
+ColumnLimit: 120
 AccessModifierOffset: -4
-AllowShortFunctionsOnASingleLine: Inline
-AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
 IndentPPDirectives: AfterHash
 NamespaceIndentation: None
 PointerAlignment: Left
+PPIndentWidth: 2
+AllowShortCaseLabelsOnASingleLine: true
+SortIncludes: Never # platform headers are order-sensitive (winsock2.h, sys/types.h)

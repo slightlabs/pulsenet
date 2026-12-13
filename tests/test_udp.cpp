@@ -64,9 +64,8 @@ TEST_CASE("batched receive delivers every datagram once (UD-05, PF-07)") {
     pulse::UdpSocket receiver(loop, options);
     REQUIRE(ok(receiver.bind(kLoopback)));
     std::vector<int> seen;
-    receiver.onDatagram([&](pulse::UdpSocket&, const pulse::Datagram& d) {
-        seen.push_back(std::atoi(d.data.toString().c_str()));
-    });
+    receiver.onDatagram(
+        [&](pulse::UdpSocket&, const pulse::Datagram& d) { seen.push_back(std::atoi(d.data.toString().c_str())); });
 
     pulse::UdpSocket sender(loop);
     const int kCount = 200;

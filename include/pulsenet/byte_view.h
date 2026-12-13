@@ -22,8 +22,7 @@ public:
         : data_(static_cast<const unsigned char*>(data)), size_(size) {}
 
     ByteView(const char* cstr) noexcept // NOLINT: implicit by design
-        : data_(reinterpret_cast<const unsigned char*>(cstr)),
-          size_(cstr ? std::strlen(cstr) : 0) {}
+        : data_(reinterpret_cast<const unsigned char*>(cstr)), size_(cstr ? std::strlen(cstr) : 0) {}
 
     ByteView(const std::string& s) noexcept // NOLINT: implicit by design
         : data_(reinterpret_cast<const unsigned char*>(s.data())), size_(s.size()) {}

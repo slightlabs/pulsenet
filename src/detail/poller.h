@@ -4,6 +4,7 @@
 //   src/backend/epoll/   Linux
 //   src/backend/kqueue/  macOS, FreeBSD
 //   src/backend/afd/     Windows: AFD polling via an I/O completion port (PL-07..09)
+//   src/backend/poll/    any POSIX system, with `make BACKEND=poll` (testing fallback)
 //
 // The interface is readiness-based on every platform, so connection code
 // above it is shared. A Poller is owned by one EventManager and used only on
@@ -68,7 +69,7 @@ public:
     // Callable from any thread (EM-04).
     virtual void wakeup() noexcept = 0;
 
-    // Backend name for diagnostics: "epoll", "kqueue" or "afd".
+    // Backend name for diagnostics: "epoll", "kqueue", "afd" or "poll".
     virtual const char* name() const noexcept = 0;
 };
 

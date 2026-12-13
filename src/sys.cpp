@@ -260,7 +260,8 @@ long readv(NativeHandle s, IoVec* vecs, int count, std::error_code& ec) noexcept
 #if defined(PULSE_PLATFORM_WINDOWS)
         DWORD received = 0;
         DWORD flags = 0;
-        if (::WSARecv(static_cast<SOCKET>(s), vecs, static_cast<DWORD>(count), &received, &flags, nullptr, nullptr) == 0)
+        if (::WSARecv(static_cast<SOCKET>(s), vecs, static_cast<DWORD>(count), &received, &flags, nullptr, nullptr) ==
+            0)
             return static_cast<long>(received);
 #else
         const ssize_t n = ::readv(s, vecs, count);

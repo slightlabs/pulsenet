@@ -1,0 +1,24 @@
+# Static analysis enforced in CI (NF-10): `make tidy`.
+# The code targets C++11, so modernize-* is off; the checks below are the
+# ones that find bugs rather than restyle. valist.Uninitialized misreads a
+# va_list passed on to a v*printf helper (log.cpp).
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-macro-parentheses,
+  -bugprone-assignment-in-if-condition,
+  performance-*,
+  -performance-enum-size,
+  clang-analyzer-*,
+  -clang-analyzer-optin.performance.Padding,
+  -clang-analyzer-valist.Uninitialized,
+  misc-redundant-expression,
+  misc-unused-using-decls,
+  misc-misplaced-const
+WarningsAsErrors: '*'
+CheckOptions:
+  bugprone-unused-return-value.AllowCastToVoid: true
+HeaderFilterRegex: '(include/pulsenet|src)/.*'

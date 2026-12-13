@@ -8,10 +8,10 @@
 
 #if !defined(_WIN32)
 
-#include <fcntl.h>
-#include <unistd.h>
+#  include <fcntl.h>
+#  include <unistd.h>
 
-#include <memory>
+#  include <memory>
 
 using std::chrono::milliseconds;
 using testutil::runUntil;

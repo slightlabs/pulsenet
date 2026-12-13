@@ -24,8 +24,7 @@ public:
     // Fire once after `delay`, replacing any previous schedule and callback.
     PULSE_API void startAfter(std::chrono::nanoseconds delay, Task callback);
     // Fire every `interval`, replacing any previous schedule and callback.
-    PULSE_API void startEvery(std::chrono::nanoseconds interval, Task callback,
-                              TimerMode mode = TimerMode::FixedDelay);
+    PULSE_API void startEvery(std::chrono::nanoseconds interval, Task callback, TimerMode mode = TimerMode::FixedDelay);
 
     PULSE_API bool cancel() noexcept;
     // Re-arm from now with the last delay or interval; false if never started.

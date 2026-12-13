@@ -26,8 +26,7 @@ class EventLoopThreadPool;
 
 struct TcpServerOptions {
     TcpServerOptions()
-        : reuseAddress(true), reusePort(false), backlog(1024), v6Only(-1), maxConnections(0),
-          maxAcceptsPerEvent(64) {}
+        : reuseAddress(true), reusePort(false), backlog(1024), v6Only(-1), maxConnections(0), maxAcceptsPerEvent(64) {}
 
     bool reuseAddress;              // SO_REUSEADDR (TS-02)
     bool reusePort;                 // SO_REUSEPORT; not_supported where missing

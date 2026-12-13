@@ -109,7 +109,7 @@ TEST_CASE("Buffer self-assignment and assignment over existing data") {
     a = ra; // copy self-assignment
     CHECK(a.retrieveAllAsString() == "alpha");
     a.append(pulse::ByteView("gamma"));
-    b = a;  // copy over data
+    b = a; // copy over data
     CHECK(b.retrieveAllAsString() == "gamma");
     a = std::move(ra); // move self-assignment keeps the data
     CHECK(a.readable() == 5);

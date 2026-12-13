@@ -90,7 +90,7 @@ public:
         if (cat == errorCategory()) {
             switch (static_cast<error>(code.value())) {
             case error::not_supported: return cond == errc::not_supported;
-            case error::connect_timeout: return cond == errc::timed_out;
+            case error::connect_timeout:
             case error::idle_timeout: return cond == errc::timed_out;
             default: return false;
             }
