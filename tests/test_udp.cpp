@@ -5,6 +5,7 @@
 #include "pulsenet/udp_socket.h"
 
 #include "test_util.h"
+#include "detail/udp_testing.h"
 
 #include <cstdlib>
 #include <memory>
@@ -320,4 +321,166 @@ TEST_CASE("binding to a device that does not exist fails") {
     pulse::UdpSocket s(loop, o);
     CHECK_FALSE(ok(s.bind(kLoopback)));
     CHECK_FALSE(s.isOpen());
+}
+
+namespace {
+// Payload i: its number, padded to `size` bytes.
+std::string numbered(int i, std::size_t size) {
+    std::string s = std::to_string(i);
+    s.resize(size, '.');
+    return s;
+}
+} // namespace
+
+TEST_CASE("sendBatch: many datagrams per call, in order (PF-07)") {
+    pulse::EventManager loop;
+    pulse::UdpOptions ro;
+    ro.receiveBufferSize = 1 << 20;
+    ro.batchSize = 32;
+    pulse::UdpSocket receiver(loop, ro);
+    REQUIRE(ok(receiver.bind(kLoopback)));
+    std::vector<std::string> got;
+    receiver.onDatagram([&](pulse::UdpSocket&, const pulse::Datagram& d) { got.push_back(d.data.toString()); });
+
+    // 150 datagrams: more than one sendmmsg() call's worth, of varying sizes.
+    const int kCount = 150;
+    const pulse::Endpoint to = boundTo(receiver);
+    std::vector<std::string> payloads;
+    for (int i = 0; i < kCount; ++i) payloads.push_back(numbered(i, 8 + static_cast<std::size_t>(i % 7) * 10));
+    std::vector<pulse::UdpMessage> batch;
+    for (int i = 0; i < kCount; ++i) batch.push_back(pulse::UdpMessage(to, pulse::ByteView(payloads[i])));
+
+    pulse::UdpSocket sender(loop); // opened by sendBatch
+    REQUIRE(ok(sender.sendBatch(batch.data(), batch.size())));
+    CHECK(sender.isOpen());
+    CHECK(runUntil(loop, [&] { return static_cast<int>(got.size()) == kCount; }));
+    REQUIRE(got.size() == payloads.size());
+    CHECK(got == payloads);
+    CHECK(sender.stats().datagramsSent == static_cast<std::uint64_t>(kCount));
+    CHECK(sender.bytesQueued() == 0);
+
+    CHECK(ok(sender.sendBatch(batch.data(), 0))); // nothing to do
+}
+
+TEST_CASE("sendBatch on a connected socket, and its argument checks") {
+    pulse::EventManager loop;
+    pulse::UdpSocket receiver(loop);
+    REQUIRE(ok(receiver.bind(kLoopback)));
+    std::vector<std::string> got;
+    receiver.onDatagram([&](pulse::UdpSocket&, const pulse::Datagram& d) { got.push_back(d.data.toString()); });
+
+    pulse::UdpSocket unopened(loop);
+    pulse::UdpMessage bare(pulse::ByteView("x"));
+    CHECK((unopened.sendBatch(&bare, 1) == pulse::error::not_open));
+
+    pulse::UdpSocket unconnected(loop);
+    REQUIRE(ok(unconnected.bind(kLoopback)));
+    const pulse::Endpoint to = boundTo(receiver);
+    pulse::UdpMessage mixed[2] = {pulse::UdpMessage(to, pulse::ByteView("a")), bare};
+    CHECK((unconnected.sendBatch(mixed, 2) == pulse::error::not_connected));
+    CHECK(unconnected.stats().datagramsSent == 0); // nothing sent: checked first
+
+    pulse::UdpSocket connected(loop);
+    REQUIRE(ok(connected.connect(to)));
+    pulse::UdpMessage three[3] = {pulse::UdpMessage(pulse::ByteView("1")), pulse::UdpMessage(pulse::ByteView("2")),
+                                  pulse::UdpMessage(pulse::ByteView("3"))};
+    REQUIRE(ok(connected.sendBatch(three, 3)));
+    CHECK(runUntil(loop, [&] { return got.size() == 3; }));
+    CHECK(got == std::vector<std::string>({"1", "2", "3"}));
+}
+
+TEST_CASE("datagrams that would block are queued and sent in order (UD-03, PF-01)") {
+    pulse::EventManager loop;
+    pulse::UdpOptions ro;
+    ro.receiveBufferSize = 4 << 20;
+    ro.batchSize = 64;
+    pulse::UdpSocket receiver(loop, ro);
+    REQUIRE(ok(receiver.bind(kLoopback)));
+    std::vector<int> got;
+    receiver.onDatagram(
+        [&](pulse::UdpSocket&, const pulse::Datagram& d) { got.push_back(std::atoi(d.data.toString().c_str())); });
+
+    pulse::UdpOptions so;
+    so.sendQueueLimit = 8 << 20;
+    pulse::UdpSocket sender(loop, so);
+    const pulse::Endpoint to = boundTo(receiver);
+    const int kRounds = 20, kPerRound = 100;
+    std::vector<std::string> payloads;
+    for (int i = 0; i < kRounds * kPerRound; ++i) payloads.push_back(numbered(i, 200));
+
+    // Alternate batches and single sends, with the socket "full" now and
+    // then, so both paths meet the queue, and the queue is drained, refilled
+    // and compacted.
+    std::size_t maxQueued = 0;
+    for (int r = 0; r < kRounds; ++r) {
+        const int base = r * kPerRound;
+        REQUIRE(sender.isOpen() == (r > 0));
+        if (r > 0 && r % 3 != 2) pulse::detail::UdpAccess::blockSends(sender, 1 + r % 4);
+        if (r % 2 == 0) {
+            std::vector<pulse::UdpMessage> batch;
+            for (int i = 0; i < kPerRound; ++i)
+                batch.push_back(pulse::UdpMessage(to, pulse::ByteView(payloads[static_cast<std::size_t>(base + i)])));
+            REQUIRE(ok(sender.sendBatch(batch.data(), batch.size())));
+        } else {
+            for (int i = 0; i < kPerRound; ++i)
+                REQUIRE(ok(sender.sendTo(to, pulse::ByteView(payloads[static_cast<std::size_t>(base + i)]))));
+        }
+        if (sender.bytesQueued() > maxQueued) maxQueued = sender.bytesQueued();
+        if (r % 4 == 3) loop.runOnce(milliseconds(0)); // let some rounds pile up
+    }
+    CHECK(maxQueued > 0);
+    CHECK(runUntil(loop, [&] { return static_cast<int>(got.size()) == kRounds * kPerRound; }));
+    CHECK(sender.bytesQueued() == 0);
+    CHECK(sender.stats().sendDrops == 0);
+    CHECK(sender.stats().datagramsSent == static_cast<std::uint64_t>(kRounds * kPerRound));
+    for (int i = 0; i < static_cast<int>(got.size()); ++i) {
+        if (got[static_cast<std::size_t>(i)] != i) {
+            FAIL_CHECK("datagram " << i << " arrived as " << got[static_cast<std::size_t>(i)]);
+            break;
+        }
+    }
+}
+
+TEST_CASE("the send queue limit and the drop policy (UD-03)") {
+    pulse::EventManager loop;
+    pulse::UdpSocket receiver(loop);
+    REQUIRE(ok(receiver.bind(kLoopback)));
+    const pulse::Endpoint to = boundTo(receiver);
+    const std::string big(1000, 'x');
+    std::vector<pulse::UdpMessage> batch(10, pulse::UdpMessage(to, pulse::ByteView(big)));
+
+    SUBCASE("queue: up to the limit, then send_queue_full") {
+        pulse::UdpOptions so;
+        so.sendQueueLimit = 4 * 1000;
+        pulse::UdpSocket sender(loop, so);
+        REQUIRE(ok(sender.open(pulse::IpAddress::Family::V4)));
+        pulse::detail::UdpAccess::blockSends(sender, 1);
+        CHECK((sender.sendBatch(batch.data(), batch.size()) == pulse::error::send_queue_full));
+        CHECK(sender.bytesQueued() == 4000);
+        CHECK(sender.stats().sendDrops == 6);
+        CHECK((sender.sendTo(to, pulse::ByteView(big)) == pulse::error::send_queue_full));
+        CHECK(runUntil(loop, [&] { return sender.bytesQueued() == 0; }));
+        CHECK(sender.stats().datagramsSent == 4);
+    }
+    SUBCASE("drop: nothing queued, no error") {
+        pulse::UdpOptions so;
+        so.sendPolicy = pulse::UdpSendPolicy::Drop;
+        pulse::UdpSocket sender(loop, so);
+        REQUIRE(ok(sender.open(pulse::IpAddress::Family::V4)));
+        pulse::detail::UdpAccess::blockSends(sender, 1);
+        CHECK(ok(sender.sendBatch(batch.data(), batch.size())));
+        CHECK(sender.bytesQueued() == 0);
+        CHECK(sender.stats().sendDrops == 10);
+        CHECK(sender.stats().datagramsSent == 0);
+    }
+    SUBCASE("closing the socket empties the queue") {
+        pulse::UdpSocket sender(loop);
+        REQUIRE(ok(sender.open(pulse::IpAddress::Family::V4)));
+        pulse::detail::UdpAccess::blockSends(sender, 1);
+        CHECK(ok(sender.sendBatch(batch.data(), batch.size())));
+        CHECK(sender.bytesQueued() == 10000);
+        sender.close();
+        CHECK(sender.bytesQueued() == 0);
+        loop.runOnce(milliseconds(10)); // the simulated writable event was cancelled with it
+    }
 }

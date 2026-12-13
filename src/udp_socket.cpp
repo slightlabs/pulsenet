@@ -14,10 +14,10 @@
 #include "detail/loop_impl.h"
 #include "detail/sys.h"
 #include "detail/tcp_impl.h" // AliveFlag
+#include "detail/udp_testing.h"
 
+#include <cstddef>
 #include <cstring>
-#include <deque>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -41,10 +41,23 @@ inline bool needsScope(const unsigned char* a) {
 
 const std::size_t kControlSize = 128; // room for one pktinfo control message
 
-struct Outgoing {
-    bool hasAddress;
-    Endpoint to;
-    std::string data;
+const std::size_t kSendBatch = 64; // datagrams per sendmmsg() call (PF-07)
+
+// A datagram waiting for the socket to drain. Its bytes live in
+// Impl::sendBytes; its address is kept converted, ready for the system call.
+struct QueuedDatagram {
+    std::size_t offset; // into sendBytes
+    std::size_t size;
+    int addrLen; // 0: the connected peer
+    sockaddr_storage addr;
+};
+
+// One datagram of a send batch, pointing at the caller's or the queue's memory.
+struct SendSlot {
+    const void* data;
+    std::size_t size;
+    const sockaddr_storage* addr; // null: the connected peer
+    int addrLen;
 };
 
 } // namespace
@@ -52,7 +65,8 @@ struct Outgoing {
 struct UdpSocket::Impl : detail::LoopResource {
     Impl(UdpSocket& socket, EventManager& eventManager, const UdpOptions& socketOptions)
         : owner(socket), loop(&eventManager), options(socketOptions), fd(kInvalidHandle), family(IpAddress::Family::V4),
-          connected(false), watcher(eventManager), readLater(eventManager), queuedBytes(0) {
+          connected(false), watcher(eventManager), readLater(eventManager), writeLater(eventManager), blockedSends(0),
+          sendHead(0), queuedBytes(0) {
         if (options.maxDatagramSize == 0) options.maxDatagramSize = 65507;
         if (options.batchSize == 0) options.batchSize = 1;
         detail::LoopAccess::impl(eventManager).linkResource(this);
@@ -70,12 +84,26 @@ struct UdpSocket::Impl : detail::LoopResource {
     IpAddress::Family family;
     bool connected;
     IoWatcher watcher;
-    Timer readLater; // resumes reading after maxReadPerEvent (EM-11)
+    Timer readLater;  // resumes reading after maxReadPerEvent (EM-11)
+    Timer writeLater; // test seam: the simulated writable event
+    int blockedSends; // test seam: sends left to report as would-block
     DatagramCallback datagramCb;
     ErrorCallback errorCb;
     UdpStats stats;
-    std::deque<Outgoing> queue;
+    // Send queue (UD-03). Both vectors are FIFOs read from sendHead, and are
+    // reused rather than freed, so queueing allocates nothing once they have
+    // grown to the working size (PF-01).
+    std::vector<QueuedDatagram> sendQueue;
+    std::size_t sendHead;
+    std::vector<char> sendBytes;
     std::size_t queuedBytes;
+    // Scratch for one batch of sends, allocated on first use.
+    std::vector<SendSlot> slots;
+    std::vector<sockaddr_storage> slotAddrs;
+#if PULSE_HAVE_MMSG
+    std::vector<mmsghdr> sendMsgs;
+    std::vector<detail::IoVec> sendVecs;
+#endif
     detail::AliveFlag alive;
 #if defined(PULSE_PLATFORM_WINDOWS)
     LPFN_WSARECVMSG recvMsg = nullptr; // set when receiveDestination is on
@@ -100,9 +128,20 @@ struct UdpSocket::Impl : detail::LoopResource {
     void prepareBatch();
     void handleRead();
     void handleWrite();
-    std::error_code sendNow(const Endpoint* to, ByteView data, bool& wouldBlock);
-    std::error_code queueOrDrop(const Endpoint* to, ByteView data);
+    std::error_code sendNow(const sockaddr_storage* addr, int addrLen, ByteView data, bool& wouldBlock);
+    std::error_code queueOrDrop(const sockaddr_storage* addr, int addrLen, ByteView data);
+    bool queueEmpty() const { return sendHead == sendQueue.size(); }
+    void popQueued();
+    void compactQueue();
+    void prepareSendScratch();
+    std::size_t sendSlots(std::size_t n, std::error_code& ec, bool& blocked);
     void flushQueue();
+    bool simulateBlocked() {
+        if (blockedSends == 0) return false;
+        --blockedSends;
+        writeLater.startAfter(std::chrono::nanoseconds(0), [this] { handleWrite(); });
+        return true;
+    }
     std::error_code membership(bool join, const IpAddress& group, const IpAddress* source, const Interface& itf);
     void reportError(std::error_code ec) {
         PULSE_LOG(Warn, "udp", "socket error: %s", ec.message().c_str());
@@ -237,10 +276,13 @@ std::error_code UdpSocket::Impl::applyOptions() {
 void UdpSocket::Impl::closeSocket() {
     watcher.stop();
     readLater.cancel();
+    writeLater.cancel();
     detail::closeSocket(fd); // the kernel leaves every joined group (MC-06)
     fd = kInvalidHandle;
     connected = false;
-    queue.clear();
+    sendQueue.clear();
+    sendBytes.clear();
+    sendHead = 0;
     queuedBytes = 0;
 }
 
@@ -457,25 +499,24 @@ void UdpSocket::Impl::handleRead() {
 
 // --- send (UD-03, UD-04, PF-07) ---------------------------------------------------------
 
-std::error_code UdpSocket::Impl::sendNow(const Endpoint* to, ByteView bytes, bool& blocked) {
+std::error_code UdpSocket::Impl::sendNow(const sockaddr_storage* addr, int addrLen, ByteView bytes, bool& blocked) {
     blocked = false;
-    sockaddr_storage addr;
-    int addrLen = 0;
-    if (to) addrLen = detail::toSockaddr(*to, addr);
+    if (simulateBlocked()) {
+        blocked = true;
+        return std::error_code();
+    }
+    const sockaddr* to = reinterpret_cast<const sockaddr*>(addr);
     for (;;) {
 #if defined(PULSE_PLATFORM_WINDOWS)
         const int n = ::sendto(static_cast<SOCKET>(fd), reinterpret_cast<const char*>(bytes.data()),
-                               static_cast<int>(bytes.size()), 0,
-                               to ? reinterpret_cast<const sockaddr*>(&addr) : nullptr, addrLen);
+                               static_cast<int>(bytes.size()), 0, to, addrLen);
 #else
 #  if defined(MSG_NOSIGNAL)
         const int flags = MSG_NOSIGNAL;
 #  else
         const int flags = 0;
 #  endif
-        const ssize_t n =
-            ::sendto(fd, bytes.data(), bytes.size(), flags, to ? reinterpret_cast<const sockaddr*>(&addr) : nullptr,
-                     static_cast<socklen_t>(addrLen));
+        const ssize_t n = ::sendto(fd, bytes.data(), bytes.size(), flags, to, static_cast<socklen_t>(addrLen));
 #endif
         if (n >= 0) {
             ++stats.datagramsSent;
@@ -492,7 +533,7 @@ std::error_code UdpSocket::Impl::sendNow(const Endpoint* to, ByteView bytes, boo
     }
 }
 
-std::error_code UdpSocket::Impl::queueOrDrop(const Endpoint* to, ByteView bytes) {
+std::error_code UdpSocket::Impl::queueOrDrop(const sockaddr_storage* addr, int addrLen, ByteView bytes) {
     if (options.sendPolicy == UdpSendPolicy::Drop) {
         ++stats.sendDrops;
         return std::error_code(); // dropped by policy, like a lost packet
@@ -501,82 +542,139 @@ std::error_code UdpSocket::Impl::queueOrDrop(const Endpoint* to, ByteView bytes)
         ++stats.sendDrops;
         return make_error_code(error::send_queue_full);
     }
-    Outgoing o;
-    o.hasAddress = to != nullptr;
-    if (to) o.to = *to;
-    o.data.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    const bool wasEmpty = queue.empty();
-    queue.push_back(std::move(o));
+    const bool wasEmpty = queueEmpty();
+    if (sendHead != 0 && sendHead * 2 >= sendQueue.size()) compactQueue();
+    QueuedDatagram q;
+    q.offset = sendBytes.size();
+    q.size = bytes.size();
+    q.addrLen = addr ? addrLen : 0;
+    if (addr) std::memcpy(&q.addr, addr, static_cast<std::size_t>(addrLen));
+    sendQueue.push_back(q);
+    const char* p = reinterpret_cast<const char*>(bytes.data());
+    sendBytes.insert(sendBytes.end(), p, p + bytes.size());
     queuedBytes += bytes.size();
     if (wasEmpty) watcher.rearm(IoEvents::Writable); // wait for the socket to drain
     return std::error_code();
 }
 
-void UdpSocket::Impl::flushQueue() {
-    while (!queue.empty() && fd != kInvalidHandle) {
+void UdpSocket::Impl::popQueued() {
+    queuedBytes -= sendQueue[sendHead].size;
+    if (++sendHead == sendQueue.size()) {
+        // Empty: start again at the front, keeping the capacity.
+        sendQueue.clear();
+        sendBytes.clear();
+        sendHead = 0;
+    }
+}
+
+// Move the unsent datagrams to the front of both vectors. Called when at
+// least half the entries were sent, so the cost is amortised per datagram.
+void UdpSocket::Impl::compactQueue() {
+    const std::size_t byteHead = sendQueue[sendHead].offset;
+    sendQueue.erase(sendQueue.begin(), sendQueue.begin() + static_cast<std::ptrdiff_t>(sendHead));
+    sendHead = 0;
+    sendBytes.erase(sendBytes.begin(), sendBytes.begin() + static_cast<std::ptrdiff_t>(byteHead));
+    for (std::size_t i = 0; i < sendQueue.size(); ++i) sendQueue[i].offset -= byteHead;
+}
+
+void UdpSocket::Impl::prepareSendScratch() {
+    if (!slots.empty()) return;
+    slots.resize(kSendBatch);
+    slotAddrs.resize(kSendBatch);
 #if PULSE_HAVE_MMSG
-        // Send up to batchSize queued datagrams in one call (PF-07).
-        const std::size_t n = queue.size() < options.batchSize ? queue.size() : options.batchSize;
-        std::vector<mmsghdr> out(n);
-        std::vector<detail::IoVec> vec(n);
-        std::vector<sockaddr_storage> to(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            Outgoing& o = queue[i];
-            detail::setIoVec(vec[i], o.data.data(), o.data.size());
-            std::memset(&out[i], 0, sizeof out[i]);
-            out[i].msg_hdr.msg_iov = &vec[i];
-            out[i].msg_hdr.msg_iovlen = 1;
-            if (o.hasAddress) {
-                out[i].msg_hdr.msg_name = &to[i];
-                out[i].msg_hdr.msg_namelen = static_cast<socklen_t>(detail::toSockaddr(o.to, to[i]));
+    sendMsgs.resize(kSendBatch);
+    sendVecs.resize(kSendBatch);
+#endif
+}
+
+// Send slots[0, n). Returns how many were sent; they go in order and stop at
+// the first that would block (`blocked`) or fails (`ec`, only when none was
+// sent: a later call reports it).
+std::size_t UdpSocket::Impl::sendSlots(std::size_t n, std::error_code& ec, bool& blocked) {
+    blocked = false;
+#if PULSE_HAVE_MMSG
+    if (simulateBlocked()) {
+        blocked = true;
+        return 0;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const SendSlot& sl = slots[i];
+        detail::setIoVec(sendVecs[i], sl.data, sl.size);
+        msghdr& m = sendMsgs[i].msg_hdr;
+        m.msg_name = const_cast<sockaddr_storage*>(sl.addr);
+        m.msg_namelen = static_cast<socklen_t>(sl.addr ? sl.addrLen : 0);
+        m.msg_iov = &sendVecs[i];
+        m.msg_iovlen = 1;
+        m.msg_control = nullptr;
+        m.msg_controllen = 0;
+        m.msg_flags = 0;
+        sendMsgs[i].msg_len = 0;
+    }
+    for (;;) {
+        const int sent = ::sendmmsg(fd, &sendMsgs[0], static_cast<unsigned>(n), MSG_NOSIGNAL);
+        if (sent >= 0) {
+            for (int i = 0; i < sent; ++i) {
+                ++stats.datagramsSent;
+                stats.bytesSent += slots[static_cast<std::size_t>(i)].size;
             }
+            return static_cast<std::size_t>(sent);
         }
-        const int sent = ::sendmmsg(fd, &out[0], static_cast<unsigned>(n), MSG_NOSIGNAL);
-        if (sent < 0) {
-            const std::error_code ec = detail::lastSocketError();
-            if (detail::interrupted(ec)) continue;
-            if (detail::wouldBlock(ec)) {
-                watcher.rearm(IoEvents::Writable);
-                return;
-            }
-            // Drop the datagram that failed and report it; keep going.
-            queuedBytes -= queue.front().data.size();
-            queue.pop_front();
-            ++stats.sendDrops;
-            reportError(ec);
-            continue;
-        }
-        for (int i = 0; i < sent; ++i) {
-            ++stats.datagramsSent;
-            stats.bytesSent += queue.front().data.size();
-            queuedBytes -= queue.front().data.size();
-            queue.pop_front();
-        }
-        if (static_cast<std::size_t>(sent) < n) { // socket buffer full again
-            watcher.rearm(IoEvents::Writable);
-            return;
-        }
+        const std::error_code e = detail::lastSocketError();
+        if (detail::interrupted(e)) continue;
+        if (detail::wouldBlock(e)) blocked = true;
+        else ec = e;
+        return 0;
+    }
 #else
-        Outgoing& o = queue.front();
+    for (std::size_t i = 0; i < n; ++i) {
+        const SendSlot& sl = slots[i];
+        std::error_code e = sendNow(sl.addr, sl.addrLen, ByteView(sl.data, sl.size), blocked);
+        if (blocked) return i;
+        if (e) {
+            if (i == 0) ec = e;
+            return i;
+        }
+    }
+    return n;
+#endif
+}
+
+void UdpSocket::Impl::flushQueue() {
+    detail::AliveGuard guard(alive);
+    prepareSendScratch();
+    while (!queueEmpty() && fd != kInvalidHandle) {
+        const std::size_t pending = sendQueue.size() - sendHead;
+        const std::size_t n = pending < kSendBatch ? pending : kSendBatch;
+        for (std::size_t i = 0; i < n; ++i) {
+            const QueuedDatagram& q = sendQueue[sendHead + i];
+            SendSlot& sl = slots[i];
+            sl.data = &sendBytes[q.offset];
+            sl.size = q.size;
+            sl.addr = q.addrLen ? &q.addr : nullptr;
+            sl.addrLen = q.addrLen;
+        }
+        std::error_code ec;
         bool blocked = false;
-        const std::error_code ec = sendNow(o.hasAddress ? &o.to : nullptr, ByteView(o.data), blocked);
+        const std::size_t sent = sendSlots(n, ec, blocked);
+        for (std::size_t i = 0; i < sent; ++i) popQueued();
         if (blocked) {
             watcher.rearm(IoEvents::Writable);
             return;
         }
-        queuedBytes -= o.data.size();
-        queue.pop_front();
         if (ec) {
+            // Drop the datagram that failed and report it; keep going.
+            popQueued();
             ++stats.sendDrops;
             reportError(ec);
+            if (!guard.alive) return;
         }
-#endif
     }
 }
 
+void detail::UdpAccess::blockSends(UdpSocket& socket, int count) { socket.impl_->blockedSends = count; }
+
 void UdpSocket::Impl::handleWrite() {
-    if (queue.empty()) return;
-    detail::AliveGuard guard(alive);
+    if (queueEmpty()) return;
     flushQueue();
 }
 
@@ -665,10 +763,12 @@ std::error_code UdpSocket::sendTo(const Endpoint& to, ByteView data) {
     Impl& im = *impl_;
     std::error_code ec = im.ensureOpen(to.address().family());
     if (ec) return ec;
-    if (!im.queue.empty()) return im.queueOrDrop(&to, data); // keep order behind queued datagrams
+    sockaddr_storage addr;
+    const int addrLen = detail::toSockaddr(to, addr);
+    if (!im.queueEmpty()) return im.queueOrDrop(&addr, addrLen, data); // keep order behind queued datagrams
     bool blocked = false;
-    ec = im.sendNow(&to, data, blocked);
-    if (blocked) return im.queueOrDrop(&to, data);
+    ec = im.sendNow(&addr, addrLen, data, blocked);
+    if (blocked) return im.queueOrDrop(&addr, addrLen, data);
     return ec;
 }
 
@@ -677,11 +777,63 @@ std::error_code UdpSocket::send(ByteView data) {
     Impl& im = *impl_;
     if (im.fd == kInvalidHandle) return make_error_code(error::not_open);
     if (!im.connected) return make_error_code(error::not_connected);
-    if (!im.queue.empty()) return im.queueOrDrop(nullptr, data);
+    if (!im.queueEmpty()) return im.queueOrDrop(nullptr, 0, data);
     bool blocked = false;
-    std::error_code ec = im.sendNow(nullptr, data, blocked);
-    if (blocked) return im.queueOrDrop(nullptr, data);
+    std::error_code ec = im.sendNow(nullptr, 0, data, blocked);
+    if (blocked) return im.queueOrDrop(nullptr, 0, data);
     return ec;
+}
+
+std::error_code UdpSocket::sendBatch(const UdpMessage* messages, std::size_t count) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    Impl& im = *impl_;
+    if (count == 0) return std::error_code();
+    // Check everything first, so a batch is never half-sent for a reason
+    // known in advance.
+    for (std::size_t i = 0; i < count; ++i) {
+        if (messages[i].to == nullptr && !im.connected)
+            return make_error_code(im.fd == kInvalidHandle ? error::not_open : error::not_connected);
+    }
+    std::error_code ec = im.ensureOpen(messages[0].to ? messages[0].to->address().family() : im.family);
+    if (ec) return ec;
+    im.prepareSendScratch();
+
+    std::error_code first; // the first datagram that failed
+    std::size_t i = 0;
+    while (i < count && im.queueEmpty() && im.fd != kInvalidHandle) {
+        std::size_t n = 0;
+        for (; n < kSendBatch && i + n < count; ++n) {
+            const UdpMessage& m = messages[i + n];
+            SendSlot& sl = im.slots[n];
+            sl.data = m.data.data();
+            sl.size = m.data.size();
+            if (m.to) {
+                sl.addrLen = detail::toSockaddr(*m.to, im.slotAddrs[n]);
+                sl.addr = &im.slotAddrs[n];
+            } else {
+                sl.addr = nullptr;
+                sl.addrLen = 0;
+            }
+        }
+        bool blocked = false;
+        std::error_code e;
+        const std::size_t sent = im.sendSlots(n, e, blocked);
+        i += sent;
+        if (blocked) break;
+        if (e) {
+            if (!first) first = e;
+            ++i; // skip the one that failed
+        }
+    }
+    // The socket is full (or was already queueing): queue or drop the rest, in order.
+    for (; i < count && im.fd != kInvalidHandle; ++i) {
+        const UdpMessage& m = messages[i];
+        sockaddr_storage addr;
+        const int addrLen = m.to ? detail::toSockaddr(*m.to, addr) : 0;
+        const std::error_code e = im.queueOrDrop(m.to ? &addr : nullptr, addrLen, m.data);
+        if (e && !first) first = e;
+    }
+    return first;
 }
 
 std::error_code UdpSocket::joinGroup(const IpAddress& group, const Interface& itf) {

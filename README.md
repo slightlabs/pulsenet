@@ -65,7 +65,7 @@ The main classes:
 | `EventLoopThread`, `EventLoopThreadPool` | Loops on their own threads; a `TcpServer` can hand accepted connections to a pool round robin |
 | `LengthPrefixCodec`, `DelimiterCodec`, `FixedSizeCodec`, `framed()` | Message framing over TCP: 1/2/4/8-byte length prefixes in either byte order, delimiters and text lines, fixed-size records |
 | `setLogSink()`, `LogLevel`, `logf()` | Optional logging through your own sink; off by default |
-| `UdpSocket` | Datagrams with `recvmmsg`/`sendmmsg` batching, broadcast, multicast (any-source and source-specific) |
+| `UdpSocket` | Datagrams with `recvmmsg` batching and `sendBatch()` over `sendmmsg`, broadcast, multicast (any-source and source-specific) |
 | `Endpoint`, `IpAddress`, `Interface`, `Buffer` | Addressing and byte buffers |
 
 To use several cores, either run one loop per thread with a `TcpServer` on each (`reusePort`, so the kernel spreads connections), or accept on one loop and hand connections to a pool:

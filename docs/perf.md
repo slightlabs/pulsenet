@@ -103,3 +103,41 @@ A single machine (i5-4300U), `make bench BUILD=perf` with 1-second runs:
 
 The client and server share four hardware threads here, so these numbers
 show the library's overhead, not the network's.
+
+## Small UDP datagrams per loop (NF-07)
+
+The target is one million small datagrams per second through one loop, with
+batching. These runs use loopback on the N100 (4 cores), with the server
+loop pinned to core 0 and each sender pinned to its own core. Each test
+sends 64-byte datagrams for 5 seconds (`--size 64 --duration 5`):
+
+| Senders | Sending with | Each sender | Received by the one server loop | Loss |
+| --- | --- | --- | --- | --- |
+| 1 | `send()`, one system call per datagram | 0.31 M/s | 0.31 M/s | 0% |
+| 1 | `sendBatch()`, 64 per `sendmmsg()` (`--batch 64`) | 0.33 M/s | 0.33 M/s | 0% |
+| 3 | `sendBatch()`, 64 per call | 0.29 M/s | **0.88 M/s** | 0% |
+
+With three senders the server loop used 97% of its core: 79% in the kernel
+(`recvmmsg()` copying datagrams) and 17% in user space (Pulse and the
+benchmark's per-datagram bookkeeping).
+
+What this shows:
+
+- **Sending is kernel-bound.** `strace` confirms one `sendmmsg()` per 64
+  datagrams, so batching removes the per-datagram system calls. On loopback
+  the sending thread also does the receive-side kernel work for each packet,
+  which batching cannot remove, so batching gains only 7% to 17% (the
+  i5-4300U went from 0.26 to 0.31 M/s).
+- **Receiving reaches 0.88 M/s per loop on the N100, and the loop is nearly
+  saturated there.** Most of the cost is in the kernel, so on this low-power
+  CPU one loop tops out a little under the 1 M/s target. Reaching it here
+  would take kernel offloads that cut the per-packet cost (UDP GSO on the
+  sender, GRO on the receiver), which Pulse does not use yet. A faster
+  server CPU is likely to pass 1 M/s as is, but that has not been measured.
+
+To reproduce (one server, three senders):
+
+```sh
+taskset -c 0 $B server --port 9310 &
+for c in 1 2 3; do taskset -c $c $B client --port 9310 --test udp-throughput --size 64 --batch 64 & done
+```

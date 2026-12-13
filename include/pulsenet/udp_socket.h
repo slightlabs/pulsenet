@@ -20,6 +20,10 @@ namespace pulse {
 
 class EventManager;
 
+namespace detail {
+struct UdpAccess; // library-internal test seam
+}
+
 // One received datagram. `data` points into the socket's receive buffer and
 // is valid only during the callback.
 struct Datagram {
@@ -71,6 +75,16 @@ struct UdpStats {
     std::uint64_t sendDrops; // dropped by policy or a full queue
 };
 
+// One datagram for UdpSocket::sendBatch(). `to` may be null on a connected
+// socket. The endpoint and the bytes need to stay valid only for the call.
+struct UdpMessage {
+    UdpMessage() noexcept : to(nullptr) {}
+    UdpMessage(const Endpoint& destination, ByteView bytes) noexcept : to(&destination), data(bytes) {}
+    explicit UdpMessage(ByteView bytes) noexcept : to(nullptr), data(bytes) {}
+    const Endpoint* to;
+    ByteView data;
+};
+
 class UdpSocket {
 public:
     typedef Function<void(UdpSocket&, const Datagram&)> DatagramCallback;
@@ -100,6 +114,14 @@ public:
     // counted in stats().sendDrops if dropped (UD-03).
     PULSE_API std::error_code sendTo(const Endpoint& to, ByteView data);
     PULSE_API std::error_code send(ByteView data);
+    // Send `count` datagrams with as few system calls as possible: up to 64
+    // per sendmmsg() on Linux and FreeBSD, one sendto() each elsewhere (PF-07).
+    // Each datagram is treated as sendTo() would treat it: what does not fit
+    // in the socket buffer is queued or dropped, in order. A datagram that
+    // fails is skipped and the rest are still sent; the first error is
+    // returned. Fails before sending anything if a message has no `to` and
+    // the socket is not connected.
+    PULSE_API std::error_code sendBatch(const UdpMessage* messages, std::size_t count);
 
     // --- multicast (MC-01..MC-06) ---------------------------------------------
     PULSE_API std::error_code joinGroup(const IpAddress& group, const Interface& itf = Interface());
@@ -121,6 +143,7 @@ public:
     struct Impl;
 
 private:
+    friend struct detail::UdpAccess;
     Impl* impl_;
 };
 

@@ -350,6 +350,7 @@ public:
     std::error_code joinSourceGroup(const IpAddress& group, const IpAddress& source, const Interface& itf = Interface());
     void onDatagram(Function<void(UdpSocket&, const Datagram&)>); // data, from, destination, truncated
     std::error_code sendTo(const Endpoint& to, ByteView data);
+    std::error_code sendBatch(const UdpMessage* messages, std::size_t count); // sendmmsg (PF-07)
 };
 
 // Framing (CC-05): LengthPrefixCodec, DelimiterCodec, FixedSizeCodec.
@@ -420,8 +421,7 @@ Requirements not yet met, as of Dec 13, 2026. Everything else is implemented and
 | ID | Priority | Gap |
 | --- | --- | --- |
 | PF-13 | Must | No comparison benchmarks against Boost.Asio or libevent and no 5% regression gate in CI. |
-| PF-07, NF-07 | Must | No batch-send API; `sendmmsg` is used only to flush queued datagrams. 1 M datagrams/s per loop not demonstrated (receive reached about 0.5 M/s, sender-limited). |
-| PF-01 | Must | Queued UDP datagrams are copied into heap strings; a flush allocates its message arrays. |
+| NF-07 | Must | 1 M small datagrams/s per loop not reached on the hardware at hand: one loop received 0.88 M/s on an Intel N100 with its core 97% busy, 79% of it in the kernel ([performance](perf.md)). UDP GSO/GRO would lower the kernel's per-packet cost. |
 | NF-02 | Must | Oldest compilers (GCC 4.8.5, Clang 3.4, MSVC 2015) not tested; MSVC is tested at C++14 and C++20 only. |
 | NF-06 | Must | Library-added latency not isolated on a modern server; loopback p50 round trip is 22 µs on a 2013 laptop CPU, kernel included. |
 | NF-09 | Must | ASan, UBSan and TSan run in CI; Valgrind and the MSVC debug heap do not. |
