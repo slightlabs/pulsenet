@@ -16,6 +16,9 @@ namespace pulse {
 using detail::TcpConnectionImpl;
 
 struct TcpClient::Impl : detail::TcpOwner, detail::LoopResource {
+    // The client's reconnect logic runs on its own loop: its connection stays there (TC-11).
+    bool canMove() const override { return false; }
+
     Impl(EventManager& eventManager, const std::vector<Endpoint>& endpoints, const TcpClientOptions& clientOptions)
         : loop(&eventManager), remotes(endpoints), next(0), current(0), options(clientOptions),
           handlers(std::make_shared<detail::TcpHandlers>()), wantConnected(false), retryTimer(eventManager),

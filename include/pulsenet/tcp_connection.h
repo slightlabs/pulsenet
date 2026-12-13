@@ -9,6 +9,9 @@
 //
 // States: Connecting -> Connected -> Disconnecting -> Disconnected. send()
 // outside Connected returns pulse::error::not_connected and queues nothing.
+//
+// A connection lives on one EventManager at a time; moveTo() hands it to
+// another (TC-11).
 #pragma once
 
 #include "pulsenet/buffer.h"
@@ -139,6 +142,29 @@ public:
     PULSE_API void setContext(std::shared_ptr<void> context);
     PULSE_API const std::shared_ptr<void>& context() const noexcept;
     template <class T> std::shared_ptr<T> contextAs() const { return std::static_pointer_cast<T>(context()); }
+
+    // --- moving to another loop (TC-11) ---------------------------------------------
+    // Move this connection to `target`: from then on its I/O, timers and
+    // callbacks run on target's thread. Call on the connection's current loop
+    // thread, typically from one of its callbacks.
+    //
+    // The move takes effect after the current callback returns. Reading stops
+    // at once: framed() stops between frames, and bytes left in the input
+    // Buffer are offered to onData again on the new loop. The socket stays
+    // open throughout, and data arriving meanwhile waits in the kernel.
+    // `onMoved` runs on target's thread when the connection is registered
+    // there, before any further callback. Until then, reach the connection
+    // only through sendFromAnyThread(): it, and all other queued work for the
+    // connection, follows it to the new loop.
+    //
+    // Errors: not_connected (not Connected or Disconnecting), move_in_progress,
+    // not_supported (connections of a TcpClient stay on the client's loop).
+    // If the connection closes before the move happens, onClose runs and
+    // onMoved does not. `target` must be running and outlive the connection,
+    // like a pool loop.
+    PULSE_API std::error_code moveTo(EventManager& target, TcpConnectionCallback onMoved = TcpConnectionCallback());
+    // True from moveTo() until the connection is registered on its new loop.
+    PULSE_API bool moving() const noexcept;
 
     // --- counters (CC-14) -------------------------------------------------------------
     PULSE_API std::uint64_t bytesReceived() const noexcept;

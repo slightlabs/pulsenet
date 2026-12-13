@@ -78,6 +78,53 @@ hands each new socket to the next pool loop (TS-07):
   callbacks, so changing them later would race.
 - Keep the pool running until the server is destroyed.
 
+### Choosing and changing a connection's loop
+
+`TcpServer::setLoopSelector(selector)` replaces the round robin (TS-09).
+The selector runs on the server's loop for each new connection, with the
+peer's address, and returns the loop the connection should live on: the
+server's own, a pool loop (`pool.at(i)`), or any other running loop that
+outlives its connections. Returning null keeps the default: the pool's next
+loop, or the server's loop without a pool.
+
+```cpp
+server.setLoopSelector([&](const pulse::Endpoint& peer) -> pulse::EventManager* {
+    return &pool.at(std::hash<std::string>()(peer.address().toString()) % pool.size());
+});
+```
+
+`TcpConnection::moveTo(target, onMoved)` moves a live connection later
+(TC-11), for example once its first message says which group it belongs
+to. Call it on the connection's current thread, usually from one of its
+callbacks:
+
+```cpp
+server.onData(pulse::framed(codec, [&](const pulse::TcpConnectionPtr& c, pulse::ByteView msg) {
+    if (isLogin(msg))
+        c->moveTo(roomLoop(msg), [](const pulse::TcpConnectionPtr& moved) {
+            // now on the room's thread: join the room's member list, no lock needed
+        });
+}));
+```
+
+- The move happens after the current callback returns. Reading stops at
+  once: `framed()` stops after the current frame, and bytes left in the
+  input buffer are delivered again on the new loop, in order.
+- The socket stays open. Data that arrives meanwhile waits in the kernel;
+  data queued for sending moves with the connection and is sent from the
+  new loop. Nothing is lost or reordered.
+- `onMoved` runs on the new loop's thread before any other callback there.
+  From then on, all of the connection's callbacks run on that thread.
+- Until `onMoved` runs, reach the connection only through
+  `sendFromAnyThread()`. Work already queued for the connection, such as an
+  earlier `sendFromAnyThread()`, follows it to the new loop.
+- If the connection closes before the move happens, `onClose` runs on the
+  old loop and `onMoved` never does.
+- `TcpServer::closeAll()`, `connectionCount()` and the server's destructor
+  still cover moved connections.
+- A `TcpClient`'s connection cannot move (`pulse::error::not_supported`):
+  the client's reconnect logic runs on the client's loop.
+
 ## Lifetimes and shutdown
 
 - A loop may be destroyed before the handles created on it. Its destructor

@@ -107,6 +107,7 @@ Three classes cover TCP: `TcpServer` listens and accepts, `TcpConnection` carrie
 | TS-06 | Maximum connection limit; connections over it are closed immediately. | Should |
 | TS-07 | Accepted connections stay on the server's loop by default; an optional hand-off places them on a pool of other loops (round robin). | Should |
 | TS-08 | `stop()` stops accepting; existing connections are unaffected. | Must |
+| TS-09 | An optional selector, given the peer's address, chooses each accepted connection's loop instead of the round robin. | Should |
 
 ### TcpConnection
 
@@ -122,6 +123,7 @@ Three classes cover TCP: `TcpServer` listens and accepts, `TcpConnection` carrie
 | TC-08 | Idle timeout: close or notify after N ms with no traffic. | Should |
 | TC-09 | User context slot (`std::shared_ptr<void>` or typed pointer) attached to the connection. | Should |
 | TC-10 | Peer and local addresses and a unique connection id available. | Must |
+| TC-11 | A live server-side connection can move to another loop without closing the socket or losing or reordering data; a callback reports when it has arrived. | Should |
 
 ### TcpClient
 
@@ -324,6 +326,7 @@ class TcpServer {
 public:
     TcpServer(EventManager&, const Endpoint& listenOn, const TcpServerOptions& = TcpServerOptions());
     void setLoopPool(EventLoopThreadPool&);       // TS-07, optional
+    void setLoopSelector(Function<EventManager*(const Endpoint& peer)>); // TS-09, optional
     void onAccept(Function<bool(const TcpConnectionPtr&)>); // false rejects
     void onData(Function<void(const TcpConnectionPtr&, Buffer&)>);
     void onClose(Function<void(const TcpConnectionPtr&, std::error_code)>);

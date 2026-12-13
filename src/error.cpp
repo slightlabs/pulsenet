@@ -63,6 +63,7 @@ public:
         case error::too_many_connections: return "too many connections";
         case error::frame_too_large: return "frame too large";
         case error::invalid_frame: return "invalid frame";
+        case error::move_in_progress: return "the connection is already moving to another EventManager";
         }
         return "unknown pulse error";
     }

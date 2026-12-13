@@ -29,8 +29,7 @@ namespace {
 // outlive the server.
 struct HandOff : detail::TcpOwner {
     struct Entry {
-        TcpConnectionPtr conn;
-        EventManager* loop;
+        TcpConnectionPtr conn; // on any loop: reach it with detail::postToConnection()
     };
 
     HandOff() : count(0), detached(false), server(nullptr), base(nullptr) {}
@@ -47,6 +46,7 @@ struct HandOff : detail::TcpOwner {
     void connectFailed(const TcpConnectionPtr&, std::error_code) override {}
     // On the connection's loop.
     void connectionClosed(const TcpConnectionPtr& conn, std::error_code) override { forget(conn->id()); }
+    // Entries do not record a loop, so a move needs no change here.
 
     void forget(std::uint64_t id) {
         TcpConnectionPtr last; // released outside the lock
@@ -110,12 +110,13 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     std::unordered_map<std::uint64_t, TcpConnectionPtr> connections;
     detail::AliveFlag alive;
     EventLoopThreadPool* pool;
+    TcpServer::LoopSelector selector;
     std::shared_ptr<HandOff> handOff;
 
     std::error_code start();
     void stopListening();
     void handleAccept();
-    void newConnection(NativeHandle fd);
+    void newConnection(NativeHandle fd, const Endpoint& peer);
     void reportError(std::error_code ec);
     int recoverFromFdExhaustion();
     void detachConnections();
@@ -126,6 +127,19 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     void connectionEstablished(const TcpConnectionPtr&) override {}
     void connectFailed(const TcpConnectionPtr&, std::error_code) override {}
     void connectionClosed(const TcpConnectionPtr& conn, std::error_code) override { connections.erase(conn->id()); }
+    // A connection on this loop is leaving for another (TC-11): it joins the
+    // handed-off connections, which any loop may close or forget.
+    void connectionMoving(const std::shared_ptr<TcpConnectionImpl>& conn, EventManager&) override {
+        connections.erase(conn->id_);
+        handOff->count.fetch_add(1, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(handOff->mutex);
+            HandOff::Entry entry = {conn};
+            handOff->connections[conn->id_] = entry;
+        }
+        conn->owner_ = handOff.get();
+        conn->ownerKeepAlive_ = handOff;
+    }
 
     void onLoopDestroyed() override {
         // Connections are loop resources of their own and close themselves;
@@ -222,10 +236,12 @@ void TcpServer::Impl::handleAccept() {
             return;
         }
         std::error_code ec;
-        NativeHandle fd = detail::acceptSocket(listenFd, nullptr, ec);
+        Endpoint peer;
+        // The peer's address is only needed up front by a loop selector.
+        NativeHandle fd = detail::acceptSocket(listenFd, selector ? &peer : nullptr, ec);
         if (fd != kInvalidHandle) {
             ++accepted;
-            newConnection(fd);
+            newConnection(fd, peer);
             if (!guard.alive) return;
             continue;
         }
@@ -275,18 +291,25 @@ int TcpServer::Impl::recoverFromFdExhaustion() {
 #endif
 }
 
-void TcpServer::Impl::newConnection(NativeHandle fd) {
+void TcpServer::Impl::newConnection(NativeHandle fd, const Endpoint& peer) {
     if (options.maxConnections != 0 && totalConnections() >= options.maxConnections) {
         detail::closeSocket(fd); // TS-06
         reportError(make_error_code(error::too_many_connections));
         return;
     }
-    if (pool) {
-        EventManager& target = pool->next();
-        if (&target != loop) {
-            handOffTo(target, fd);
+    EventManager* target = nullptr;
+    if (selector) {
+        detail::AliveGuard guard(alive);
+        target = selector(peer); // TS-09
+        if (!guard.alive) {
+            detail::closeSocket(fd);
             return;
         }
+    }
+    if (target == nullptr && pool) target = &pool->next(); // TS-07
+    if (target != nullptr && target != loop) {
+        handOffTo(*target, fd);
+        return;
     }
     std::shared_ptr<TcpConnectionImpl> conn = std::make_shared<TcpConnectionImpl>(
         *loop, fd, TcpState::Connected, options.connection, handlers, static_cast<detail::TcpOwner*>(this));
@@ -341,7 +364,7 @@ void TcpServer::Impl::handOffTo(EventManager& target, NativeHandle fd) {
                     });
                 return;
             }
-            HandOff::Entry entry = {conn, &here};
+            HandOff::Entry entry = {conn};
             h->connections[conn->id_] = entry;
         }
         PULSE_LOG(Debug, "server", "#%llu accepted from %s, on a pool loop", static_cast<unsigned long long>(conn->id_),
@@ -376,7 +399,7 @@ void TcpServer::Impl::detachHandOff(bool closeConnections) {
     }
     for (std::size_t i = 0; i < list.size(); ++i) {
         TcpConnectionPtr c = list[i].conn;
-        list[i].loop->post([c] {
+        detail::postToConnection(c, [c] {
             TcpConnectionImpl& ci = detail::impl(*c);
             ci.detachOwner();
             ci.closeSilently();
@@ -417,6 +440,10 @@ void TcpServer::onAccept(AcceptCallback cb) {
 void TcpServer::setLoopPool(EventLoopThreadPool& pool) {
     PULSE_ASSERT_OWNER_THREAD(impl_->loop);
     impl_->pool = &pool;
+}
+void TcpServer::setLoopSelector(LoopSelector selector) {
+    PULSE_ASSERT_OWNER_THREAD(impl_->loop);
+    impl_->selector = std::move(selector);
 }
 void TcpServer::onData(TcpDataCallback cb) {
     PULSE_ASSERT_OWNER_THREAD(impl_->loop);
@@ -470,7 +497,7 @@ void TcpServer::closeAll() {
     }
     for (std::size_t i = 0; i < remote.size(); ++i) {
         TcpConnectionPtr c = remote[i].conn;
-        remote[i].loop->post([c] { c->close(); });
+        detail::postToConnection(c, [c] { c->close(); });
     }
 }
 

@@ -142,7 +142,9 @@ template <class Codec, class OnFrame, class OnError> struct FramedHandler {
         std::error_code ec;
         while (codec.next(in, frame, ec)) {
             onFrame(conn, frame);
-            if (conn->state() == TcpState::Disconnected || conn->readPaused()) return;
+            // Stop between frames when the handler paused, closed or moved the
+            // connection: the rest is offered again later (on the new loop, if moved).
+            if (conn->state() == TcpState::Disconnected || conn->readPaused() || conn->moving()) return;
         }
         if (ec) {
             if (logEnabled(LogLevel::Warn))

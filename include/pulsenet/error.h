@@ -39,6 +39,7 @@ enum class error {
     too_many_connections, // TcpServer connection limit reached (TS-06)
     frame_too_large,      // a frame is over the codec's maxFrameSize (CC-05)
     invalid_frame,        // malformed frame, or a payload the codec cannot frame (CC-05)
+    move_in_progress,     // TcpConnection::moveTo() while a move is still pending (TC-11)
 };
 
 enum class errc {

@@ -27,21 +27,68 @@ const std::size_t kMaxSpare = 4;
 TcpConnectionImpl::TcpConnectionImpl(EventManager& eventManager, NativeHandle fd, TcpState initial,
                                      const TcpConnectionOptions& options, std::shared_ptr<TcpHandlers> handlers,
                                      TcpOwner* owner)
-    : loop_(&eventManager), id_(nextConnectionId.fetch_add(1, std::memory_order_relaxed)), state_(initial), fd_(fd),
-      watcher_(eventManager), options_(options), input_(4096), frontOffset_(0), queued_(0),
-      shared_(std::move(handlers)), owner_(owner), readPaused_(false), readScheduled_(false), peerShutdown_(false),
-      shutdownRequested_(false), writeShutdown_(false), writeCompletePending_(false), redeliver_(false),
-      lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
-    LoopAccess::impl(eventManager).linkResource(this);
+    : loop_(&eventManager), linkedTo_(nullptr), id_(nextConnectionId.fetch_add(1, std::memory_order_relaxed)),
+      state_(initial), fd_(fd), watcher_(new IoWatcher(eventManager)), options_(options), input_(4096), frontOffset_(0),
+      queued_(0), shared_(std::move(handlers)), owner_(owner), readPaused_(false), readScheduled_(false),
+      peerShutdown_(false), shutdownRequested_(false), writeShutdown_(false), writeCompletePending_(false),
+      redeliver_(false), moving_(false), moveTarget_(nullptr), lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
+    linkTo(eventManager);
 }
 
 TcpConnectionImpl::~TcpConnectionImpl() {
     releaseSocket();
-    if (loop_) LoopAccess::impl(*loop_).unlinkResource(this);
+    unlink();
+}
+
+void TcpConnectionImpl::linkTo(EventManager& target) {
+    LoopAccess::impl(target).linkResource(this);
+    linkedTo_ = &target;
+}
+
+void TcpConnectionImpl::unlink() {
+    if (linkedTo_ == nullptr) return;
+    LoopAccess::impl(*linkedTo_).unlinkResource(this);
+    linkedTo_ = nullptr;
+}
+
+namespace {
+
+// A task for one connection that runs on whichever loop the connection
+// lives on when the task is due: if it reaches a loop the connection has
+// left, it is passed on (TC-11).
+struct RoutedTask {
+    std::shared_ptr<TcpConnectionImpl> conn;
+    Task task;
+
+    void operator()() {
+        EventManager* home = conn->home();
+        if (home == nullptr) return; // the loop is gone
+        if (home != EventManager::current()) {
+            RoutedTask next = {std::move(conn), std::move(task)};
+            home->post(std::move(next));
+            return;
+        }
+        task();
+    }
+};
+
+struct AdoptTask {
+    std::shared_ptr<TcpConnectionImpl> conn;
+    TcpConnectionCallback onMoved;
+    void operator()() { conn->adopt(std::move(onMoved)); }
+};
+
+} // namespace
+
+void TcpConnectionImpl::post(Task task) {
+    EventManager* where = home();
+    if (where == nullptr) return;
+    RoutedTask routed = {std::static_pointer_cast<TcpConnectionImpl>(self()), std::move(task)};
+    where->post(std::move(routed));
 }
 
 std::error_code TcpConnectionImpl::start() {
-    if (loop_ == nullptr) return make_error_code(error::no_event_manager);
+    if (home() == nullptr) return make_error_code(error::no_event_manager);
     std::error_code ec;
     if (state_ == TcpState::Connected) {
         ec = applyOptions();
@@ -52,8 +99,8 @@ std::error_code TcpConnectionImpl::start() {
     }
     // Registered once for both directions, edge-triggered (PF-02): no
     // system call is needed later to turn write interest on or off.
-    ec = watcher_.start(fd_, IoEvents::Readable | IoEvents::Writable | IoEvents::EdgeTriggered,
-                        [this](unsigned events) { handleEvents(events); });
+    ec = watcher_->start(fd_, IoEvents::Readable | IoEvents::Writable | IoEvents::EdgeTriggered,
+                         [this](unsigned events) { handleEvents(events); });
     if (ec) return ec;
     if (state_ == TcpState::Connected && options_.idleTimeout.count() > 0) {
         touch();
@@ -125,7 +172,8 @@ void TcpConnectionImpl::failConnect(std::error_code ec) {
 // --- reading (PF-03, EM-11) ------------------------------------------------------
 
 void TcpConnectionImpl::handleRead(bool untilBlocked) {
-    if (readPaused_ || peerShutdown_ || state_ == TcpState::Disconnected || state_ == TcpState::Connecting) return;
+    if (readPaused_ || moving_ || peerShutdown_ || state_ == TcpState::Disconnected || state_ == TcpState::Connecting)
+        return;
     TcpConnectionPtr guard = self();
     std::size_t total = 0;
     char extra[kExtraRead];
@@ -159,12 +207,14 @@ void TcpConnectionImpl::handleRead(bool untilBlocked) {
             } else {
                 input_.retrieveAll(); // nobody listens: drop
             }
-            if (state_ == TcpState::Disconnected || readPaused_) return;
+            // After moveTo() the socket is not read here again: the new loop
+            // picks up what is left.
+            if (state_ == TcpState::Disconnected || readPaused_ || moving_) return;
             // A short read means the socket is drained: later data raises a new
             // edge. But a FIN (or error) that arrived with this data raises no
             // further edge, so then keep reading until EOF or EAGAIN.
             if (got < room + sizeof extra && !untilBlocked) {
-                watcher_.rearm(IoEvents::Readable);
+                watcher_->rearm(IoEvents::Readable);
                 return;
             }
             if (total >= options_.maxReadPerEvent) {
@@ -176,7 +226,7 @@ void TcpConnectionImpl::handleRead(bool untilBlocked) {
             return;
         } else {
             if (wouldBlock(ec)) {
-                watcher_.rearm(IoEvents::Readable);
+                watcher_->rearm(IoEvents::Readable);
                 return;
             }
             closeWithError(ec);
@@ -186,10 +236,10 @@ void TcpConnectionImpl::handleRead(bool untilBlocked) {
 }
 
 void TcpConnectionImpl::scheduleRead() {
-    if (readScheduled_ || loop_ == nullptr) return;
+    if (readScheduled_ || home() == nullptr) return;
     readScheduled_ = true;
     std::shared_ptr<TcpConnectionImpl> me = std::static_pointer_cast<TcpConnectionImpl>(self());
-    loop_->post([me] {
+    post([me] {
         me->readScheduled_ = false;
         me->redeliverBuffered();
         me->handleRead(true); // the edge that announced this data is gone
@@ -202,17 +252,18 @@ void TcpConnectionImpl::scheduleRead() {
 void TcpConnectionImpl::redeliverBuffered() {
     if (!redeliver_) return;
     redeliver_ = false;
-    if (state_ == TcpState::Disconnected || state_ == TcpState::Connecting || readPaused_ || input_.empty()) return;
+    if (state_ == TcpState::Disconnected || state_ == TcpState::Connecting || readPaused_ || moving_ || input_.empty())
+        return;
     TcpConnectionPtr guard = self();
     TcpDataCallback& cb = dataCallback();
     if (cb) cb(guard, input_);
 }
 
 void TcpConnectionImpl::scheduleWriteComplete() {
-    if (writeCompletePending_ || loop_ == nullptr) return;
+    if (writeCompletePending_ || home() == nullptr) return;
     writeCompletePending_ = true; // at most one notification in flight
     std::shared_ptr<TcpConnectionImpl> me = std::static_pointer_cast<TcpConnectionImpl>(self());
-    loop_->post([me] {
+    post([me] {
         me->writeCompletePending_ = false;
         if (me->state_ != TcpState::Connected || me->queued_ != 0) return; // handleWrite() reports it then
         TcpConnectionCallback& cb = me->writeCompleteCallback();
@@ -296,7 +347,7 @@ std::error_code TcpConnectionImpl::sendParts(const ByteView* parts, std::size_t 
         }
     }
 
-    if (before == 0) watcher_.rearm(IoEvents::Writable); // wait for the socket to drain
+    if (before == 0) watcher_->rearm(IoEvents::Writable); // wait for the socket to drain
     if (before < options_.highWatermark && queued_ >= options_.highWatermark && highWatermarkCallback()) {
         TcpConnectionPtr guard = self();
         highWatermarkCallback()(guard, queued_);
@@ -335,7 +386,7 @@ bool TcpConnectionImpl::flush() {
         const long w = writev(fd_, vecs, n, ec);
         if (w < 0) {
             if (wouldBlock(ec)) {
-                watcher_.rearm(IoEvents::Writable);
+                watcher_->rearm(IoEvents::Writable);
                 return true;
             }
             closeWithError(ec);
@@ -363,7 +414,7 @@ bool TcpConnectionImpl::flush() {
             output_.pop_front();
         }
         if (static_cast<std::size_t>(w) < offered) { // socket buffer full
-            watcher_.rearm(IoEvents::Writable);
+            watcher_->rearm(IoEvents::Writable);
             return true;
         }
     }
@@ -394,7 +445,7 @@ void TcpConnectionImpl::shutdownWrite() {
 // --- closing ---------------------------------------------------------------------
 
 void TcpConnectionImpl::releaseSocket() {
-    watcher_.stop();
+    if (watcher_) watcher_->stop();
     if (idleTimer_) idleTimer_->cancel();
     closeSocket(fd_);
     fd_ = kInvalidHandle;
@@ -416,7 +467,7 @@ void TcpConnectionImpl::closeWithError(std::error_code ec) {
               static_cast<unsigned long long>(bytesSent_));
     state_ = TcpState::Disconnected;
     releaseSocket();
-    if (loop_) LoopAccess::impl(*loop_).unlinkResource(this);
+    unlink();
 
     TcpCloseCallback& cb = closeCallback();
     if (cb) cb(guard, ec);
@@ -433,6 +484,7 @@ void TcpConnectionImpl::onLoopDestroyed() {
     // the loop: watchers and timers are detached right after. The owner may
     // drop its reference inside the callback: keep this object alive here.
     TcpConnectionPtr guard = self();
+    linkedTo_ = nullptr; // the loop has already unlinked it
     if (state_ == TcpState::Connecting) {
         failConnect(make_error_code(error::loop_destroyed));
     } else {
@@ -440,7 +492,96 @@ void TcpConnectionImpl::onLoopDestroyed() {
     }
     releaseSocket();
     idleTimer_.reset();
-    loop_ = nullptr;
+    loop_.store(nullptr, std::memory_order_release);
+}
+
+// --- moving to another loop (TC-11) --------------------------------------------
+//
+// 1. moveTo(), on the current loop: marks the connection as moving, which
+//    stops reading (and framed() between frames), and posts step 2.
+// 2. finishMoveOut(), on the current loop once the callback that asked has
+//    returned: unregisters the socket and timers here, updates the owner's
+//    registry, posts step 3, then points loop_ at the new loop.
+// 3. adopt(), on the new loop: registers the socket and timers there, runs
+//    onMoved, then reads and writes whatever waited meanwhile.
+// Tasks posted for the connection meanwhile follow it (RoutedTask) and are
+// queued behind step 3. The socket never closes; data that arrives during
+// the move waits in the kernel.
+
+std::error_code TcpConnectionImpl::moveTo(EventManager& target, TcpConnectionCallback onMoved) {
+    if (state_ != TcpState::Connected && state_ != TcpState::Disconnecting)
+        return make_error_code(error::not_connected);
+    if (moving_) return make_error_code(error::move_in_progress);
+    if (owner_ != nullptr && !owner_->canMove()) return make_error_code(error::not_supported);
+    EventManager* from = home();
+    if (from == nullptr) return make_error_code(error::no_event_manager);
+    moving_ = true;
+    moveTarget_ = &target;
+    moveDone_ = std::move(onMoved);
+    std::shared_ptr<TcpConnectionImpl> me = std::static_pointer_cast<TcpConnectionImpl>(self());
+    from->post([me] { me->finishMoveOut(); });
+    return std::error_code();
+}
+
+void TcpConnectionImpl::finishMoveOut() {
+    EventManager* target = moveTarget_;
+    TcpConnectionCallback onMoved = std::move(moveDone_);
+    moveTarget_ = nullptr;
+    if (target == nullptr) return;
+    if (state_ == TcpState::Disconnected || fd_ == kInvalidHandle) {
+        moving_ = false; // closed before it could move: onClose has run, onMoved never will
+        return;
+    }
+    EventManager* from = home();
+    std::shared_ptr<TcpConnectionImpl> me = std::static_pointer_cast<TcpConnectionImpl>(self());
+    watcher_->stop();
+    watcher_.reset(); // a watcher belongs to its loop: the new loop makes its own
+    idleTimer_.reset();
+    unlink();
+    if (owner_) owner_->connectionMoving(me, *target);
+    PULSE_LOG(Debug, "tcp", "#%llu moving to another loop", static_cast<unsigned long long>(id_));
+
+    // Queue adopt() first, then publish the new loop, so work routed to the
+    // new loop from now on lands behind adopt(). adopt() sets loop_ itself
+    // and may even move the connection on before this store: store only if
+    // loop_ still names this loop.
+    AdoptTask adoptTask = {me, std::move(onMoved)};
+    target->post(std::move(adoptTask));
+    loop_.compare_exchange_strong(from, target, std::memory_order_acq_rel);
+}
+
+void TcpConnectionImpl::adopt(TcpConnectionCallback onMoved) {
+    EventManager* here = EventManager::current();
+    loop_.store(here, std::memory_order_release);
+    moving_ = false;
+    TcpConnectionPtr guard = self();
+    if (state_ == TcpState::Disconnected || fd_ == kInvalidHandle) return;
+
+    linkTo(*here);
+    watcher_.reset(new IoWatcher(*here));
+    std::error_code ec = watcher_->start(fd_, IoEvents::Readable | IoEvents::Writable | IoEvents::EdgeTriggered,
+                                         [this](unsigned events) { handleEvents(events); });
+    if (ec) {
+        closeWithError(ec);
+        return;
+    }
+    if (options_.idleTimeout.count() > 0) {
+        // The idle clock keeps running across the move.
+        const Nanos timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(options_.idleTimeout).count();
+        const Nanos idle = nowNs() - lastActivity_;
+        armIdleTimer(idle < timeout ? timeout - idle : 0);
+    }
+    PULSE_LOG(Debug, "tcp", "#%llu moved", static_cast<unsigned long long>(id_));
+
+    if (onMoved) onMoved(guard);
+    if (state_ == TcpState::Disconnected || moving_) return;
+    // Bytes left in the input buffer (frames after the one that asked for the
+    // move, say), then anything that arrived during the move.
+    if (!input_.empty()) redeliver_ = true;
+    redeliverBuffered();
+    if (state_ == TcpState::Disconnected || moving_) return;
+    handleRead(true);
+    if (state_ != TcpState::Disconnected && !moving_ && queued_ != 0) handleWrite();
 }
 
 // --- idle timeout (TC-08) ------------------------------------------------------
@@ -448,8 +589,9 @@ void TcpConnectionImpl::onLoopDestroyed() {
 void TcpConnectionImpl::touch() { lastActivity_ = nowNs(); }
 
 void TcpConnectionImpl::armIdleTimer(Nanos delay) {
-    if (loop_ == nullptr) return;
-    if (!idleTimer_) idleTimer_.reset(new Timer(*loop_));
+    EventManager* where = home();
+    if (where == nullptr) return;
+    if (!idleTimer_) idleTimer_.reset(new Timer(*where));
     idleTimer_->startAfter(std::chrono::nanoseconds(delay), [this] {
         if (state_ == TcpState::Disconnected) return;
         TcpConnectionPtr guard = self();
@@ -528,36 +670,36 @@ using detail::impl;
 
 std::uint64_t TcpConnection::id() const noexcept { return impl(*this).id_; }
 TcpState TcpConnection::state() const noexcept {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     return impl(*this).state_;
 }
 bool TcpConnection::connected() const noexcept {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     return impl(*this).state_ == TcpState::Connected;
 }
 const Endpoint& TcpConnection::localEndpoint() const noexcept { return impl(*this).local_; }
 const Endpoint& TcpConnection::peerEndpoint() const noexcept { return impl(*this).peer_; }
 NativeHandle TcpConnection::nativeHandle() const noexcept { return impl(*this).fd_; }
-EventManager* TcpConnection::loop() const noexcept { return impl(*this).loop_; }
+EventManager* TcpConnection::loop() const noexcept { return impl(*this).home(); }
 
 std::error_code TcpConnection::send(ByteView data) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     return impl(*this).sendParts(&data, 1, nullptr);
 }
 
 std::error_code TcpConnection::send(std::string&& data) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     const ByteView view(data);
     return impl(*this).sendParts(&view, 1, &data);
 }
 
 std::error_code TcpConnection::send(const ByteView* parts, std::size_t count) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     return impl(*this).sendParts(parts, count, nullptr);
 }
 
 std::error_code TcpConnection::send(Buffer& data) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     const ByteView view = data.view();
     std::error_code ec = impl(*this).sendParts(&view, 1, nullptr);
     if (!ec) data.retrieveAll();
@@ -565,19 +707,18 @@ std::error_code TcpConnection::send(Buffer& data) {
 }
 
 void TcpConnection::sendFromAnyThread(std::string data) {
-    EventManager* target = impl(*this).loop_;
-    if (target == nullptr) return;
     TcpConnectionPtr me = shared_from_this();
-    target->post([me, data]() mutable { (void)me->send(std::move(data)); }); // errors reach onClose
+    // Routed: if the connection moves meanwhile, the send follows it.
+    impl(*this).post([me, data]() mutable { (void)me->send(std::move(data)); }); // errors reach onClose
 }
 
 std::size_t TcpConnection::bytesQueued() const noexcept {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     return impl(*this).queued_;
 }
 
 void TcpConnection::shutdown() {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.state_ != TcpState::Connected && c.state_ != TcpState::Disconnecting) return;
     c.shutdownRequested_ = true;
@@ -586,7 +727,7 @@ void TcpConnection::shutdown() {
 }
 
 void TcpConnection::close() {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.state_ == TcpState::Connecting) {
         c.failConnect(std::make_error_code(std::errc::operation_canceled));
@@ -596,7 +737,7 @@ void TcpConnection::close() {
 }
 
 void TcpConnection::abort() {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ != kInvalidHandle) {
         linger lg;
@@ -608,12 +749,12 @@ void TcpConnection::abort() {
 }
 
 void TcpConnection::pauseRead() {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).readPaused_ = true;
 }
 
 void TcpConnection::resumeRead() {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     if (!c.readPaused_) return;
     c.readPaused_ = false;
@@ -623,12 +764,12 @@ void TcpConnection::resumeRead() {
 }
 
 bool TcpConnection::readPaused() const noexcept {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     return impl(*this).readPaused_;
 }
 
 std::error_code TcpConnection::setNoDelay(bool on) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ == kInvalidHandle) return make_error_code(error::not_connected);
     c.options_.noDelay = on;
@@ -636,7 +777,7 @@ std::error_code TcpConnection::setNoDelay(bool on) {
 }
 
 std::error_code TcpConnection::setKeepAlive(const TcpKeepAlive& keepAlive) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ == kInvalidHandle) return make_error_code(error::not_connected);
     c.options_.keepAlive = keepAlive;
@@ -644,26 +785,26 @@ std::error_code TcpConnection::setKeepAlive(const TcpKeepAlive& keepAlive) {
 }
 
 std::error_code TcpConnection::setSendBufferSize(int bytes) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ == kInvalidHandle) return make_error_code(error::not_connected);
     return detail::setOption(c.fd_, SOL_SOCKET, SO_SNDBUF, bytes);
 }
 
 std::error_code TcpConnection::setReceiveBufferSize(int bytes) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     if (c.fd_ == kInvalidHandle) return make_error_code(error::not_connected);
     return detail::setOption(c.fd_, SOL_SOCKET, SO_RCVBUF, bytes);
 }
 
 void TcpConnection::setHighWatermark(std::size_t bytes) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).options_.highWatermark = bytes;
 }
 
 void TcpConnection::setIdleTimeout(std::chrono::milliseconds timeout) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     detail::TcpConnectionImpl& c = impl(*this);
     c.options_.idleTimeout = timeout;
     if (timeout.count() <= 0) {
@@ -677,33 +818,43 @@ void TcpConnection::setIdleTimeout(std::chrono::milliseconds timeout) {
 }
 
 void TcpConnection::onData(TcpDataCallback cb) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).own_.onData = std::move(cb);
 }
 void TcpConnection::onWriteComplete(TcpConnectionCallback cb) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).own_.onWriteComplete = std::move(cb);
 }
 void TcpConnection::onHighWatermark(TcpHighWatermarkCallback cb) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).own_.onHighWatermark = std::move(cb);
 }
 void TcpConnection::onPeerShutdown(TcpConnectionCallback cb) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).own_.onPeerShutdown = std::move(cb);
 }
 void TcpConnection::onClose(TcpCloseCallback cb) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).own_.onClose = std::move(cb);
 }
 
 void TcpConnection::setContext(std::shared_ptr<void> value) {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).context_ = std::move(value);
 }
 const std::shared_ptr<void>& TcpConnection::context() const noexcept {
-    PULSE_ASSERT_OWNER_THREAD(impl(*this).loop_);
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     return impl(*this).context_;
+}
+
+std::error_code TcpConnection::moveTo(EventManager& target, TcpConnectionCallback onMoved) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
+    return impl(*this).moveTo(target, std::move(onMoved));
+}
+
+bool TcpConnection::moving() const noexcept {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
+    return impl(*this).moving_;
 }
 
 std::uint64_t TcpConnection::bytesReceived() const noexcept { return impl(*this).bytesReceived_; }

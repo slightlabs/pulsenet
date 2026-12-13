@@ -1,7 +1,9 @@
 // pulse::TcpServer: listen and accept TCP connections (TS-01..TS-06, TS-08).
 //
 // Accepted connections live on the server's EventManager, or, with
-// setLoopPool(), on the pool's loops in turn (TS-07). The server keeps a
+// setLoopPool(), on the pool's loops in turn (TS-07), or on the loop a
+// setLoopSelector() callback picks (TS-09). A connection can later move to
+// another loop with TcpConnection::moveTo() (TC-11). The server keeps a
 // reference to each one until it closes; callbacks set here apply to every
 // connection unless the connection replaces them.
 //
@@ -42,6 +44,9 @@ public:
     // Return false to reject the connection (TS-03).
     typedef Function<bool(const TcpConnectionPtr&)> AcceptCallback;
     typedef Function<void(std::error_code)> ErrorCallback;
+    // Picks the loop for a new connection from the peer's address; null
+    // means the default (the pool's next loop, or the server's own).
+    typedef Function<EventManager*(const Endpoint& peer)> LoopSelector;
 
     PULSE_API TcpServer(EventManager& loop, const Endpoint& listenOn,
                         const TcpServerOptions& options = TcpServerOptions());
@@ -63,6 +68,12 @@ public:
     // Hand accepted connections to `pool`'s loops, round robin (TS-07).
     // Call before start(). A pool of 0 threads keeps them on this loop.
     PULSE_API void setLoopPool(EventLoopThreadPool& pool);
+    // Choose each accepted connection's loop yourself (TS-09). Runs on the
+    // server's loop before the connection is set up, so keep it quick. The
+    // loop it returns must be running and outlive its connections: the
+    // server's own loop, a pool's loop (pool.at(i)) or one of your own.
+    // Call before start().
+    PULSE_API void setLoopSelector(LoopSelector selector);
 
     // Bind and listen. Port 0 picks a free port: see localEndpoint() (TS-01).
     PULSE_API std::error_code start();

@@ -62,7 +62,7 @@ The main classes:
 | `Timer`, `TimerHandle` | Owned restartable timer; handle to a loop timer |
 | `IoWatcher` | Readiness callbacks for your own descriptors (pipes, signalfd, ...) |
 | `TcpServer`, `TcpClient`, `TcpConnection` | TCP with back-pressure, half-close, idle timeout, keep-alive, reconnect with back-off |
-| `EventLoopThread`, `EventLoopThreadPool` | Loops on their own threads; a `TcpServer` can hand accepted connections to a pool round robin |
+| `EventLoopThread`, `EventLoopThreadPool` | Loops on their own threads; a `TcpServer` can hand accepted connections to a pool round robin, or to the loop a selector picks, and a connection can move to another loop later (`moveTo()`) |
 | `LengthPrefixCodec`, `DelimiterCodec`, `FixedSizeCodec`, `framed()` | Message framing over TCP: 1/2/4/8-byte length prefixes in either byte order, delimiters and text lines, fixed-size records |
 | `setLogSink()`, `LogLevel`, `logf()` | Optional logging through your own sink; off by default |
 | `UdpSocket` | Datagrams with `recvmmsg` batching and `sendBatch()` over `sendmmsg`, broadcast, multicast (any-source and source-specific) |
@@ -81,7 +81,7 @@ server.start();
 loop.run();
 ```
 
-A connection's callbacks run on its own loop's thread, so with a pool they may run on several threads at once.
+A connection's callbacks run on its own loop's thread, so with a pool they may run on several threads at once. To place connections yourself, use `server.setLoopSelector(...)`; to move a live connection to another loop, `conn->moveTo(loop, onMoved)`. See [the threading model](docs/threading.md#threading).
 
 TCP delivers a byte stream; a codec turns it into messages. `framed()` makes an `onData` callback that is called once per complete message, however the bytes arrive:
 

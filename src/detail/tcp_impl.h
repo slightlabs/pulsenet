@@ -9,6 +9,7 @@
 #include "detail/clock.h"
 #include "detail/loop_impl.h"
 
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <string>
@@ -27,9 +28,20 @@ struct TcpHandlers {
     TcpCloseCallback onClose;
 };
 
+class TcpConnectionImpl;
+
 // Implemented by TcpServer and TcpClient to follow their connections.
 class TcpOwner {
 public:
+    // Whether connections may move to another loop (TC-11). A TcpClient
+    // keeps its connection on its own loop, where its reconnect logic runs.
+    virtual bool canMove() const { return true; }
+    // On the connection's current loop, just before it leaves for `target`:
+    // the owner updates its registry, and may replace conn->owner_.
+    virtual void connectionMoving(const std::shared_ptr<TcpConnectionImpl>& conn, EventManager& target) {
+        (void)conn;
+        (void)target;
+    }
     // Connecting -> Connected (client side only).
     virtual void connectionEstablished(const TcpConnectionPtr& conn) = 0;
     // A connect attempt failed; no onClose is fired for it.
@@ -59,12 +71,26 @@ public:
 
     void onLoopDestroyed() override;
 
+    // The loop the connection lives on. Written only by that loop's thread
+    // (and once by the loop it moves to), read from any thread to route
+    // posted work (TC-11).
+    EventManager* home() const noexcept { return loop_.load(std::memory_order_acquire); }
+    // Run `task` on the connection's loop, following it if it moves: a task
+    // that reaches a loop the connection has left is passed on. Any thread.
+    void post(Task task);
+
+    // --- moving to another loop (TC-11) ---
+    std::error_code moveTo(EventManager& target, TcpConnectionCallback onMoved);
+    void finishMoveOut();                      // on the old loop, after the callback that asked for the move
+    void adopt(TcpConnectionCallback onMoved); // on the new loop
+
     // --- state (accessed by the public TcpConnection methods) ---
-    EventManager* loop_;
+    std::atomic<EventManager*> loop_;
+    EventManager* linkedTo_; // the loop whose resource list holds this connection, if any
     std::uint64_t id_;
     TcpState state_;
     NativeHandle fd_;
-    IoWatcher watcher_;
+    std::unique_ptr<IoWatcher> watcher_; // bound to loop_; replaced when the connection moves
     Endpoint local_;
     Endpoint peer_;
     TcpConnectionOptions options_;
@@ -87,6 +113,9 @@ public:
     bool writeShutdown_;        // our side is half-closed
     bool writeCompletePending_; // a deferred onWriteComplete is posted
     bool redeliver_;            // resumeRead() with bytes left in input_
+    bool moving_;               // moveTo() was called; the move has not finished
+    EventManager* moveTarget_;
+    TcpConnectionCallback moveDone_;
 
     std::unique_ptr<Timer> idleTimer_;
     Nanos lastActivity_;
@@ -114,6 +143,8 @@ public:
     void touch();
     void armIdleTimer(Nanos delay);
     std::error_code applyOptions();
+    void linkTo(EventManager& target);
+    void unlink();
 
     TcpDataCallback& dataCallback() { return own_.onData ? own_.onData : shared_->onData; }
     TcpConnectionCallback& writeCompleteCallback() {
@@ -131,6 +162,10 @@ public:
 };
 
 inline TcpConnectionImpl& impl(TcpConnection& c) { return static_cast<TcpConnectionImpl&>(c); }
+// TcpConnectionImpl::post() for a public pointer.
+inline void postToConnection(const TcpConnectionPtr& conn, Task task) {
+    static_cast<TcpConnectionImpl&>(*conn).post(std::move(task));
+}
 inline const TcpConnectionImpl& impl(const TcpConnection& c) { return static_cast<const TcpConnectionImpl&>(c); }
 
 std::error_code applyKeepAlive(NativeHandle fd, const TcpKeepAlive& keepAlive);
