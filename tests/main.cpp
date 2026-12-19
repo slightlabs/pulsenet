@@ -28,6 +28,10 @@ bool leaksReported = false;
 unsigned blocks = 0;        // blocks in the leak report,
 unsigned vectorRecords = 0; // and those the size of a vector's debug record
 
+// Other threads alive when main() returned. The report comes later, when
+// Windows has already ended them (without running their destructors).
+unsigned threadsAtExit = 0;
+
 // Threads of this process other than the calling one.
 unsigned otherThreads() {
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -68,7 +72,7 @@ int __cdecl reportHook(int, char* message, int*) {
     if (leaksReported && std::strstr(message, "Object dump complete") != nullptr) {
         // stdio is closed by now; write to the handle itself.
         writeError("Object dump complete.\n");
-        if (blocks != 0 && blocks == vectorRecords && blocks <= 2 * otherThreads()) {
+        if (blocks != 0 && blocks == vectorRecords && blocks <= 2 * threadsAtExit) {
             writeError("debug heap: only thread_local vectors of threads still alive\n");
             return FALSE;
         }
@@ -112,6 +116,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "debug heap: heap corruption detected\n");
         return 98;
     }
+    threadsAtExit = otherThreads();
     return result;
 }
 
