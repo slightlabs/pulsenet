@@ -142,7 +142,9 @@ server.onData(pulse::framed(codec, [&](const pulse::TcpConnectionPtr& c, pulse::
 - No callback runs inside the call that caused it. `connect()`, `send()`,
   `close()` and `start()` report results later, from the loop: for example,
   `onWriteComplete` fires on a later iteration even when `send()` wrote
-  everything at once.
+  everything at once. The exception is a connection that fails inside
+  `send()` (a reset, or `sendQueueLimit` exceeded): `onClose` runs before
+  `send()` returns the error.
 - A handle may be closed or destroyed inside its own callback, and a timer
   cancelled inside its own callback.
 

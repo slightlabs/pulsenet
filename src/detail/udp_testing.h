@@ -11,6 +11,8 @@ struct UdpAccess {
     // loopback never blocks a UDP send, so tests need this to reach the
     // send queue.
     static void blockSends(UdpSocket& socket, int count);
+    // The next `count` receive calls on `socket` fail.
+    static void failReads(UdpSocket& socket, int count);
 };
 
 } // namespace detail

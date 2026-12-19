@@ -184,3 +184,36 @@ TEST_CASE("pulse::Timer reschedule changes the interval; not before start") {
     CHECK(t.reschedule(std::chrono::milliseconds(5)));
     CHECK(testutil::runUntil(loop, [&] { return fired == 1; }, std::chrono::milliseconds(1000)));
 }
+
+TEST_CASE("a deadline that moves later, then earlier, is kept (PF-06)") {
+    using std::chrono::milliseconds;
+    pulse::EventManager loop;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    long long firedAt = -1;
+    pulse::Timer timer(loop);
+    timer.startAfter(milliseconds(20), [&] {
+        firedAt = std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - start).count();
+    });
+    loop.runOnce(milliseconds(1)); // the backend now waits for a deadline of 20 ms or less
+
+    SUBCASE("later: one runOnce() waits for the new deadline, not the old one") {
+        timer.reschedule(milliseconds(80));
+        CHECK(loop.runOnce(milliseconds(2000)));
+        CHECK(firedAt >= 80);
+        CHECK(firedAt < 1000);
+    }
+    SUBCASE("cancelled: runOnce() waits out its own timeout") {
+        timer.cancel();
+        CHECK_FALSE(loop.runOnce(milliseconds(60)));
+        CHECK(std::chrono::steady_clock::now() - start >= milliseconds(60));
+        CHECK(firedAt == -1);
+    }
+    SUBCASE("later, then an earlier timer") {
+        timer.reschedule(milliseconds(500));
+        bool early = false;
+        loop.runAfter(milliseconds(40), [&] { early = true; });
+        CHECK(loop.runOnce(milliseconds(2000)));
+        CHECK(early);
+        CHECK(firedAt == -1);
+    }
+}

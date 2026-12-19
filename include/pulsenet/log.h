@@ -3,7 +3,8 @@
 // The library says nothing unless you install a sink. A sink receives
 // records at or above the level you choose; it is called on whatever
 // thread logs (each loop's own), possibly on several at once, so it must
-// be thread-safe. Checking a disabled level costs one relaxed atomic load.
+// be thread-safe. A sink that blocks (a full pipe, a slow disk) holds up
+// the loop that logged: wrap it in asyncLogSink(). Checking a disabled level costs one relaxed atomic load.
 //
 //   pulse::setLogSink(pulse::stderrLogSink(), pulse::LogLevel::Info);
 //
@@ -53,6 +54,15 @@ PULSE_API bool logEnabled(LogLevel level) noexcept;
 // A sink that writes one line per record to stderr:
 //   pulse [warn] server: accept failed: Too many open files
 PULSE_API LogSink stderrLogSink();
+
+// Wrap `sink` so that it runs on a thread of its own and can never hold up
+// an event loop. Up to `capacity` records wait for it; beyond that new ones
+// are dropped, and one record saying how many takes their place. `sink` is called from that one thread only. Replacing
+// the returned sink waits until the records still queued are delivered; do so (with an empty sink) before the process
+// exits, or the last records are lost.
+//
+//   pulse::setLogSink(pulse::asyncLogSink(pulse::stderrLogSink()), pulse::LogLevel::Info);
+PULSE_API LogSink asyncLogSink(LogSink sink, std::size_t capacity = 1024);
 
 // "trace", "debug", "info", "warn", "error" or "off".
 PULSE_API const char* logLevelName(LogLevel level) noexcept;

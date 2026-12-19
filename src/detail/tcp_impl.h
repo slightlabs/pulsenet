@@ -13,7 +13,6 @@
 #include <deque>
 #include <memory>
 #include <string>
-#include <vector>
 
 namespace pulse {
 namespace detail {
@@ -78,6 +77,9 @@ public:
     // Run `task` on the connection's loop, following it if it moves: a task
     // that reaches a loop the connection has left is passed on. Any thread.
     void post(Task task);
+    // The same for a member function or a send, without the extra allocation.
+    void postCall(void (TcpConnectionImpl::*method)());
+    void postSend(std::string data);
 
     // --- moving to another loop (TC-11) ---
     std::error_code moveTo(EventManager& target, TcpConnectionCallback onMoved);
@@ -95,11 +97,12 @@ public:
     Endpoint peer_;
     TcpConnectionOptions options_;
 
-    Buffer input_;
+    Buffer input_;                   // without storage while idle: see borrowInput()
     std::deque<std::string> output_; // queued bytes; the front chunk starts at frontOffset_
     std::size_t frontOffset_;
     std::size_t queued_;
-    std::vector<std::string> spare_; // emptied chunks kept for reuse
+    unsigned corks_;  // cork() calls not undone yet
+    bool corkedOnly_; // everything queued was sent while corked: the socket has not been tried
 
     std::shared_ptr<TcpHandlers> shared_;
     TcpHandlers own_; // per-connection overrides
@@ -128,14 +131,22 @@ public:
     void handleEvents(unsigned events);
     void handleConnectResult(unsigned events);
     void handleRead(bool untilBlocked);
+    void readSocket(const TcpConnectionPtr& guard, bool untilBlocked);
+    void borrowInput();
+    void settleInput();
     void handleWrite();
     void scheduleRead();
+    void runScheduledRead();
     void scheduleWriteComplete();
+    void runWriteComplete();
     void redeliverBuffered();
     std::error_code sendParts(const ByteView* parts, std::size_t count, std::string* owned);
     void enqueue(const unsigned char* data, std::size_t size);
     // Write queued data until the socket would block; false if the connection closed.
-    bool flush();
+    bool flush(std::error_code* error = nullptr);
+    void uncork();
+    void flushCorked();
+    void writeCorkedBeforeClose();
     void handlePeerShutdown();
     void shutdownWrite();
     void closeWithError(std::error_code ec);

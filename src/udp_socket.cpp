@@ -41,6 +41,9 @@ inline bool needsScope(const unsigned char* a) {
 
 const std::size_t kControlSize = 128; // room for one pktinfo control message
 
+const int kMaxReadErrors = 16; // receive errors in a row before backing off
+const int kReadErrorDelayMs = 10;
+
 const std::size_t kSendBatch = 64; // datagrams per sendmmsg() call (PF-07)
 
 // A datagram waiting for the socket to drain. Its bytes live in
@@ -66,7 +69,7 @@ struct UdpSocket::Impl : detail::LoopResource {
     Impl(UdpSocket& socket, EventManager& eventManager, const UdpOptions& socketOptions)
         : owner(socket), loop(&eventManager), options(socketOptions), fd(kInvalidHandle), family(IpAddress::Family::V4),
           connected(false), watcher(eventManager), readLater(eventManager), writeLater(eventManager), blockedSends(0),
-          sendHead(0), queuedBytes(0) {
+          failedReads(0), sendHead(0), queuedBytes(0) {
         if (options.maxDatagramSize == 0) options.maxDatagramSize = 65507;
         if (options.batchSize == 0) options.batchSize = 1;
         detail::LoopAccess::impl(eventManager).linkResource(this);
@@ -87,6 +90,7 @@ struct UdpSocket::Impl : detail::LoopResource {
     Timer readLater;  // resumes reading after maxReadPerEvent (EM-11)
     Timer writeLater; // test seam: the simulated writable event
     int blockedSends; // test seam: sends left to report as would-block
+    int failedReads;  // test seam: receive calls left to fail
     DatagramCallback datagramCb;
     ErrorCallback errorCb;
     UdpStats stats;
@@ -143,6 +147,14 @@ struct UdpSocket::Impl : detail::LoopResource {
         return true;
     }
     std::error_code membership(bool join, const IpAddress& group, const IpAddress* source, const Interface& itf);
+    // A receive error is usually used up by reporting it (an ICMP error from
+    // an earlier send). One that persists must not hold the loop: after a
+    // few, wait before reading again. True if so.
+    bool backOff(int& errors) {
+        if (++errors < kMaxReadErrors) return false;
+        readLater.startAfter(std::chrono::milliseconds(kReadErrorDelayMs), [this] { handleRead(); });
+        return true;
+    }
     void reportError(std::error_code ec) {
         PULSE_LOG(Warn, "udp", "socket error: %s", ec.message().c_str());
         if (errorCb) errorCb(owner, ec);
@@ -335,6 +347,7 @@ void UdpSocket::Impl::handleRead() {
     prepareBatch();
     detail::AliveGuard guard(alive);
     std::size_t delivered = 0;
+    int errors = 0; // in a row
     const std::size_t batch = options.batchSize;
 
     for (;;) {
@@ -344,6 +357,13 @@ void UdpSocket::Impl::handleRead() {
         }
         Datagram d;
         int received = 0;
+        if (failedReads > 0) {
+            --failedReads;
+            reportError(std::make_error_code(std::errc::io_error));
+            if (!guard.alive || fd == kInvalidHandle) return;
+            if (backOff(errors)) return;
+            continue;
+        }
 #if defined(PULSE_PLATFORM_POSIX)
         for (std::size_t i = 0; i < batch; ++i) {
             detail::setIoVec(iovs[i], &data[i * options.maxDatagramSize], options.maxDatagramSize);
@@ -386,8 +406,10 @@ void UdpSocket::Impl::handleRead() {
             }
             reportError(ec); // e.g. ECONNREFUSED from an earlier send on a connected socket
             if (!guard.alive || fd == kInvalidHandle) return;
+            if (backOff(errors)) return;
             continue;
         }
+        errors = 0;
         for (int i = 0; i < received; ++i) {
 #  if PULSE_HAVE_MMSG
             msghdr& m = msgs[static_cast<std::size_t>(i)].msg_hdr;
@@ -476,10 +498,12 @@ void UdpSocket::Impl::handleRead() {
             } else {
                 reportError(ec);
                 if (!guard.alive || fd == kInvalidHandle) return;
+                if (backOff(errors)) return;
                 continue;
             }
         }
         (void)received;
+        errors = 0;
         d.data = ByteView(&data[0], len);
         d.from = detail::fromSockaddr(reinterpret_cast<sockaddr*>(&addrs[0]));
         d.truncated = truncated;
@@ -672,6 +696,8 @@ void UdpSocket::Impl::flushQueue() {
 }
 
 void detail::UdpAccess::blockSends(UdpSocket& socket, int count) { socket.impl_->blockedSends = count; }
+
+void detail::UdpAccess::failReads(UdpSocket& socket, int count) { socket.impl_->failedReads = count; }
 
 void UdpSocket::Impl::handleWrite() {
     if (queueEmpty()) return;

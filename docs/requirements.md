@@ -108,6 +108,7 @@ Three classes cover TCP: `TcpServer` listens and accepts, `TcpConnection` carrie
 | TS-07 | Accepted connections stay on the server's loop by default; an optional hand-off places them on a pool of other loops (round robin). | Should |
 | TS-08 | `stop()` stops accepting; existing connections are unaffected. | Must |
 | TS-09 | An optional selector, given the peer's address, chooses each accepted connection's loop instead of the round robin. | Should |
+| TS-10 | After an `accept()` error that leaves connections waiting (`ENOBUFS`, `ENOMEM`, ...), accepting resumes by itself after a delay with back-off. | Must |
 
 ### TcpConnection
 
@@ -124,6 +125,7 @@ Three classes cover TCP: `TcpServer` listens and accepts, `TcpConnection` carrie
 | TC-09 | User context slot (`std::shared_ptr<void>` or typed pointer) attached to the connection. | Should |
 | TC-10 | Peer and local addresses and a unique connection id available. | Must |
 | TC-11 | A live server-side connection can move to another loop without closing the socket or losing or reordering data; a callback reports when it has arrived. | Should |
+| TC-12 | The send queue is bounded (`sendQueueLimit`): a send that would exceed it closes the connection with `send_queue_full`. | Must |
 
 ### TcpClient
 
@@ -231,6 +233,7 @@ The loop thread's steady-state path takes no locks, makes no heap allocations an
 | PF-11 | Optional zero-copy sends where the OS offers them: `MSG_ZEROCOPY` and `sendfile` on Linux, `sendfile` on macOS/FreeBSD, `TransmitFile` on Windows. | Could |
 | PF-12 | Builds and runs without RTTI; an optional no-exceptions mode reports every error through `std::error_code`. | Should |
 | PF-13 | A benchmark suite (`make bench`) compares Pulse with Boost.Asio and libevent on the same machine, on each platform; a regression over 5% fails CI. | Must |
+| PF-14 | Corking: several small sends are written with one system call, automatically for replies to a batch of frames. | Should |
 
 ## C++11 compatibility
 
@@ -430,7 +433,7 @@ Requirements not yet met, as of Dec 13, 2026. Everything else is implemented and
 | TC-08 | Should | The idle timeout closes the connection; there is no notify-only mode. |
 | TL-03 | Should | A client can bind a local address and port, not an interface by name. |
 | TM-06 | Should | Timer heap is O(log n); tested with 1,000 timers, not 100,000. |
-| PF-08 | Should | No per-loop buffer or connection pools. |
+| PF-08 | Should | Buffers are pooled per loop; connection objects are not. |
 | PF-10 | Should | No CPU affinity for loop threads and no `SO_BUSY_POLL`. |
 | NF-01 | — | No FreeBSD CI. |
 | EM-13, TM-07, UD-08, MC-08, CC-06, CC-14, PF-11, PL-06 | Could | Not implemented (CC-14: byte counters only). |

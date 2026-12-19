@@ -3,11 +3,15 @@
 #include "detail/log.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -113,6 +117,115 @@ LogSink stderrLogSink() {
         std::fprintf(stderr, "pulse [%s] %s: %.*s\n", logLevelName(r.level), r.component, static_cast<int>(r.length),
                      r.message);
     };
+}
+
+namespace {
+
+// asyncLogSink(): the queue, shared by the sink's callers and its thread.
+struct AsyncState {
+    struct Entry {
+        LogLevel level;
+        std::string component;
+        std::string text;
+    };
+
+    AsyncState(LogSink s, std::size_t n) : sink(std::move(s)), capacity(n != 0 ? n : 1), dropped(0), stopping(false) {}
+
+    LogSink sink; // the thread's only
+    const std::size_t capacity;
+    std::mutex mutex; // never held while the sink runs
+    std::condition_variable ready;
+    std::deque<Entry> queue;
+    std::size_t dropped;
+    bool stopping;
+
+    void log(const LogRecord& r) {
+        Entry e;
+        e.level = r.level;
+        e.component = r.component != nullptr ? r.component : "";
+        e.text.assign(r.message, r.length);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (queue.size() >= capacity) {
+                ++dropped;
+                return;
+            }
+            if (dropped != 0) queue.push_back(takeDropped());
+            queue.push_back(std::move(e));
+        }
+        ready.notify_one();
+    }
+
+    // A record that stands where the dropped ones would have been.
+    Entry takeDropped() {
+        Entry e;
+        e.level = LogLevel::Warn;
+        e.component = "log";
+        e.text = std::to_string(dropped) + " records dropped: the log sink is too slow";
+        dropped = 0;
+        return e;
+    }
+
+    void deliver(LogLevel level, const std::string& component, const std::string& text) {
+        LogRecord r;
+        r.level = level;
+        r.component = component.c_str();
+        r.message = text.data();
+        r.length = text.size();
+#if PULSE_HAS_EXCEPTIONS
+        try {
+            sink(r);
+        } catch (...) { // NOLINT(bugprone-empty-catch)
+            // As in deliver() above: a failing sink only loses its record.
+        }
+#else
+        sink(r);
+#endif
+    }
+
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            ready.wait(lock, [this] { return stopping || !queue.empty(); });
+            if (queue.empty()) return; // stopping, and everything is delivered
+            Entry e = std::move(queue.front());
+            queue.pop_front();
+            if (queue.empty() && dropped != 0) queue.push_back(takeDropped());
+            lock.unlock();
+            deliver(e.level, e.component, e.text);
+            lock.lock();
+        }
+    }
+};
+
+struct AsyncSink {
+    AsyncSink(LogSink sink, std::size_t capacity) : state(std::make_shared<AsyncState>(std::move(sink), capacity)) {
+        std::shared_ptr<AsyncState> s = state;
+        thread = std::thread([s] { s->run(); });
+    }
+    ~AsyncSink() {
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->stopping = true;
+        }
+        state->ready.notify_one();
+        // The wrapped sink itself may have replaced this one.
+        if (thread.get_id() == std::this_thread::get_id()) thread.detach();
+        else thread.join();
+    }
+    AsyncSink(const AsyncSink&) = delete;
+    AsyncSink& operator=(const AsyncSink&) = delete;
+
+    std::shared_ptr<AsyncState> state;
+    std::thread thread;
+};
+
+} // namespace
+
+LogSink asyncLogSink(LogSink sink, std::size_t capacity) {
+    if (!sink) return LogSink();
+    std::shared_ptr<AsyncSink> async = std::make_shared<AsyncSink>(std::move(sink), capacity);
+    return [async](const LogRecord& r) { async->state->log(r); };
 }
 
 void logf(LogLevel level, const char* component, const char* format, ...) {

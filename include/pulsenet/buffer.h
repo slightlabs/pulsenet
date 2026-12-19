@@ -41,12 +41,21 @@ public:
 
     // Consume bytes from the front.
     void retrieve(std::size_t n) noexcept;
-    void retrieveAll() noexcept { read_ = write_ = kPrepend; }
+    void retrieveAll() noexcept {
+        read_ = write_ = data_ != nullptr ? kPrepend : 0; // a moved-from Buffer has no storage
+        scanned_ = 0;
+    }
     std::string retrieveAsString(std::size_t n);
     std::string retrieveAllAsString() { return retrieveAsString(readable()); }
 
     // Offset of `pattern` in the readable bytes at or after `from`, or npos.
     std::size_t find(ByteView pattern, std::size_t from = 0) const noexcept;
+    // Like find(pattern), for a pattern that is looked for again each time
+    // bytes arrive: after a miss, the next call with the same pattern skips
+    // what was already searched, so a long frame arriving in small pieces
+    // costs linear rather than quadratic time. Consuming bytes from the
+    // front starts over. Patterns over 8 bytes are searched from the start.
+    std::size_t findNext(ByteView pattern) noexcept;
 
     // Network-order (big-endian) integers. peek* do not consume; read* do.
     // The caller checks readable() first.
@@ -93,6 +102,10 @@ private:
     std::size_t capacity_;
     std::size_t read_;
     std::size_t write_;
+    // findNext(): no match for the pattern starts before peek() + scanned_.
+    std::size_t scanned_;
+    std::uint64_t scanPattern_; // the pattern's bytes, and
+    std::size_t scanLength_;    // its length (0: none yet)
 };
 
 inline void swap(Buffer& a, Buffer& b) noexcept { a.swap(b); }

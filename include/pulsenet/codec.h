@@ -119,7 +119,8 @@ private:
 // An onData callback that decodes every complete frame in the input and
 // calls onFrame(conn, ByteView) for each. Decoding stops when the handler
 // closes the connection or pauses reading; after resumeRead() the frames
-// still buffered are delivered. A malformed stream aborts the connection
+// still buffered are delivered. Replies sent while several frames are
+// delivered at once go out together (TcpConnection::cork()). A malformed stream aborts the connection
 // (onClose sees the reset) unless onError(conn, ec) is given, which is
 // then responsible for closing it.
 template <class Codec, class OnFrame> TcpDataCallback framed(const Codec& codec, OnFrame onFrame);
@@ -131,6 +132,27 @@ TcpDataCallback framed(const Codec& codec, OnFrame onFrame, OnError onError);
 
 namespace detail {
 
+// Undoes its cork() on every way out of FramedHandler.
+class CorkScope {
+public:
+    explicit CorkScope(TcpConnection& conn) : conn_(conn), corked_(false) {}
+    // uncork() may run callbacks, and those may throw.
+    ~CorkScope() noexcept(false) {
+        if (corked_) conn_.uncork();
+    }
+    CorkScope(const CorkScope&) = delete;
+    CorkScope& operator=(const CorkScope&) = delete;
+    void cork() {
+        if (corked_) return;
+        corked_ = true;
+        conn_.cork();
+    }
+
+private:
+    TcpConnection& conn_;
+    bool corked_;
+};
+
 template <class Codec, class OnFrame, class OnError> struct FramedHandler {
     Codec codec;
     OnFrame onFrame;
@@ -140,7 +162,11 @@ template <class Codec, class OnFrame, class OnError> struct FramedHandler {
     void operator()(const TcpConnectionPtr& conn, Buffer& in) {
         ByteView frame;
         std::error_code ec;
+        CorkScope scope(*conn);
         while (codec.next(in, frame, ec)) {
+            // More bytes follow: send the replies together (PF-14). A frame
+            // that arrives alone is answered without delay.
+            if (!in.empty()) scope.cork();
             onFrame(conn, frame);
             // Stop between frames when the handler paused, closed or moved the
             // connection: the rest is offered again later (on the new loop, if moved).

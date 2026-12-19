@@ -484,3 +484,23 @@ TEST_CASE("the send queue limit and the drop policy (UD-03)") {
         loop.runOnce(milliseconds(10)); // the simulated writable event was cancelled with it
     }
 }
+
+TEST_CASE("a receive error that persists does not hold the loop, and reading resumes (EM-11)") {
+    pulse::EventManager loop;
+    pulse::UdpSocket receiver(loop);
+    REQUIRE(ok(receiver.bind(pulse::Endpoint("127.0.0.1", 0))));
+    int errors = 0;
+    int datagrams = 0;
+    receiver.onError([&](pulse::UdpSocket&, std::error_code) { ++errors; });
+    receiver.onDatagram([&](pulse::UdpSocket&, const pulse::Datagram&) { ++datagrams; });
+    pulse::UdpSocket sender(loop);
+    loop.runOnce(std::chrono::milliseconds(1));
+
+    pulse::detail::UdpAccess::failReads(receiver, 40);
+    REQUIRE(ok(sender.sendTo(receiver.localEndpoint(), pulse::ByteView("x", 1))));
+    CHECK(runUntil(loop, [&] { return errors > 0; }));
+    CHECK(errors == 16); // then it backed off instead of going on
+    CHECK(datagrams == 0);
+    CHECK(runUntil(loop, [&] { return datagrams == 1; }));
+    CHECK(errors == 40);
+}

@@ -3,7 +3,7 @@
 // - Socket handles can ask for edge-triggered mode (kPollEdgeTriggered);
 //   raw watchers are level-triggered.
 // - One timerfd per loop, armed with an absolute CLOCK_MONOTONIC deadline and
-//   re-armed only when the earliest deadline changes. epoll_wait() then
+//   re-armed only when the earliest deadline moves earlier. epoll_wait() then
 //   blocks without a timeout, so timer precision is not limited to the
 //   millisecond resolution of the epoll_wait() timeout argument.
 #include "detail/poller.h"
@@ -103,41 +103,51 @@ public:
     }
 
     int wait(PollEvent* out, int maxEvents, Nanos deadline, std::error_code& ec) override {
-        int timeoutMs = -1;
-        if (deadline == kNoDeadline) {
-            if (armed_ != kNoDeadline) setTimer(0, ec);
-        } else if (deadline <= nowNs()) {
-            timeoutMs = 0;
-        } else if (deadline != armed_) {
-            setTimer(deadline, ec);
-        }
-        if (ec) return 0;
-
         if (maxEvents < 1) maxEvents = 1;
         if (buffer_.size() < static_cast<std::size_t>(maxEvents)) buffer_.resize(static_cast<std::size_t>(maxEvents));
 
-        const int n = ::epoll_wait(epfd_, buffer_.data(), maxEvents, timeoutMs);
-        if (n < 0) {
-            if (errno != EINTR) ec = lastError();
-            return 0;
-        }
-
-        int count = 0;
-        for (int i = 0; i < n; ++i) {
-            const epoll_event& e = buffer_[static_cast<std::size_t>(i)];
-            void* ptr = e.data.ptr;
-            if (ptr == &wakefd_) {
-                drain(wakefd_);
-            } else if (ptr == &timerfd_) {
-                drain(timerfd_);
-                armed_ = kNoDeadline; // a one-shot timerfd disarms itself
-            } else {
-                out[count].context = ptr;
-                out[count].events = fromEpoll(e.events);
-                ++count;
+        for (;;) {
+            // The timerfd is set only when the deadline moves earlier. When it
+            // moves later (a timeout restarted by every message), the old
+            // setting stays: it costs one early wake-up, handled below,
+            // instead of a system call per message.
+            int timeoutMs = -1;
+            if (deadline != kNoDeadline && deadline <= nowNs()) {
+                timeoutMs = 0;
+            } else if (deadline < armed_) {
+                setTimer(deadline, ec);
+                if (ec) return 0;
             }
+
+            const int n = ::epoll_wait(epfd_, buffer_.data(), maxEvents, timeoutMs);
+            if (n < 0) {
+                if (errno != EINTR) ec = lastError();
+                return 0;
+            }
+
+            int count = 0;
+            bool timerFired = false;
+            bool woken = false;
+            for (int i = 0; i < n; ++i) {
+                const epoll_event& e = buffer_[static_cast<std::size_t>(i)];
+                void* ptr = e.data.ptr;
+                if (ptr == &wakefd_) {
+                    drain(wakefd_);
+                    woken = true;
+                } else if (ptr == &timerfd_) {
+                    drain(timerfd_);
+                    armed_ = kNoDeadline; // a one-shot timerfd disarms itself
+                    timerFired = true;
+                } else {
+                    out[count].context = ptr;
+                    out[count].events = fromEpoll(e.events);
+                    ++count;
+                }
+            }
+            // Woken only by a setting that is out of date: wait again.
+            if (timerFired && count == 0 && !woken && timeoutMs != 0 && deadline > nowNs()) continue;
+            return count;
         }
-        return count;
     }
 
     void wakeup() noexcept override {
@@ -159,7 +169,7 @@ private:
         return std::error_code();
     }
 
-    // Arm the timerfd for an absolute deadline; 0 disarms it.
+    // Arm the timerfd for an absolute deadline.
     void setTimer(Nanos deadline, std::error_code& ec) {
         itimerspec spec;
         std::memset(&spec, 0, sizeof spec);
@@ -169,7 +179,7 @@ private:
             ec = lastError();
             return;
         }
-        armed_ = deadline == 0 ? kNoDeadline : deadline;
+        armed_ = deadline;
     }
 
     int epfd_;
