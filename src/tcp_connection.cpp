@@ -20,7 +20,7 @@ std::atomic<std::uint64_t> nextConnectionId(1);
 const std::size_t kMaxIov = 64;
 const std::size_t kCoalesceLimit = 64 * 1024; // append small sends to the last chunk up to this size
 const std::size_t kExtraRead = 64 * 1024;     // stack overflow area for one scatter read
-const std::size_t kMaxSpare = 4;
+const std::size_t kCorkLimit = 64 * 1024;     // corked sends are written out beyond this
 
 } // namespace
 
@@ -28,10 +28,11 @@ TcpConnectionImpl::TcpConnectionImpl(EventManager& eventManager, NativeHandle fd
                                      const TcpConnectionOptions& options, std::shared_ptr<TcpHandlers> handlers,
                                      TcpOwner* owner)
     : loop_(&eventManager), linkedTo_(nullptr), id_(nextConnectionId.fetch_add(1, std::memory_order_relaxed)),
-      state_(initial), fd_(fd), watcher_(new IoWatcher(eventManager)), options_(options), input_(4096), frontOffset_(0),
-      queued_(0), shared_(std::move(handlers)), owner_(owner), readPaused_(false), readScheduled_(false),
-      peerShutdown_(false), shutdownRequested_(false), writeShutdown_(false), writeCompletePending_(false),
-      redeliver_(false), moving_(false), moveTarget_(nullptr), lastActivity_(0), bytesReceived_(0), bytesSent_(0) {
+      state_(initial), fd_(fd), watcher_(new IoWatcher(eventManager)), options_(options), input_(0), frontOffset_(0),
+      queued_(0), corks_(0), corkedOnly_(false), shared_(std::move(handlers)), owner_(owner), readPaused_(false),
+      readScheduled_(false), peerShutdown_(false), shutdownRequested_(false), writeShutdown_(false),
+      writeCompletePending_(false), redeliver_(false), moving_(false), moveTarget_(nullptr), lastActivity_(0),
+      bytesReceived_(0), bytesSent_(0) {
     linkTo(eventManager);
 }
 
@@ -72,6 +73,42 @@ struct RoutedTask {
     }
 };
 
+// RoutedTask for a member function: small enough to be queued without
+// allocating (PF-01).
+struct RoutedCall {
+    std::shared_ptr<TcpConnectionImpl> conn;
+    void (TcpConnectionImpl::*method)();
+
+    void operator()() {
+        EventManager* home = conn->home();
+        if (home == nullptr) return;
+        if (home != EventManager::current()) {
+            RoutedCall next = {std::move(conn), method};
+            home->post(std::move(next));
+            return;
+        }
+        ((*conn).*method)();
+    }
+};
+
+// sendFromAnyThread(): likewise, with the bytes moved in rather than copied.
+struct RoutedSend {
+    std::shared_ptr<TcpConnectionImpl> conn;
+    std::string data;
+
+    void operator()() {
+        EventManager* home = conn->home();
+        if (home == nullptr) return;
+        if (home != EventManager::current()) {
+            RoutedSend next = {std::move(conn), std::move(data)};
+            home->post(std::move(next));
+            return;
+        }
+        const ByteView view(data);
+        (void)conn->sendParts(&view, 1, &data); // errors reach onClose
+    }
+};
+
 struct AdoptTask {
     std::shared_ptr<TcpConnectionImpl> conn;
     TcpConnectionCallback onMoved;
@@ -85,6 +122,20 @@ void TcpConnectionImpl::post(Task task) {
     if (where == nullptr) return;
     RoutedTask routed = {std::static_pointer_cast<TcpConnectionImpl>(self()), std::move(task)};
     where->post(std::move(routed));
+}
+
+void TcpConnectionImpl::postCall(void (TcpConnectionImpl::*method)()) {
+    EventManager* where = home();
+    if (where == nullptr) return;
+    RoutedCall call = {std::static_pointer_cast<TcpConnectionImpl>(self()), method};
+    where->post(std::move(call));
+}
+
+void TcpConnectionImpl::postSend(std::string data) {
+    EventManager* where = home();
+    if (where == nullptr) return;
+    RoutedSend call = {std::static_pointer_cast<TcpConnectionImpl>(self()), std::move(data)};
+    where->post(std::move(call));
 }
 
 std::error_code TcpConnectionImpl::start() {
@@ -175,6 +226,43 @@ void TcpConnectionImpl::handleRead(bool untilBlocked) {
     if (readPaused_ || moving_ || peerShutdown_ || state_ == TcpState::Disconnected || state_ == TcpState::Connecting)
         return;
     TcpConnectionPtr guard = self();
+    borrowInput();
+    readSocket(guard, untilBlocked);
+    settleInput();
+}
+
+// The input buffer is borrowed from the loop's cache while the socket is
+// read, and goes back as soon as the handler has consumed everything: an
+// idle connection holds none (PF-08).
+void TcpConnectionImpl::borrowInput() {
+    if (input_.capacity() >= BufferCache::kReadSize) return;
+    BufferCache& cache = LoopAccess::impl(*home()).buffers;
+    Buffer big = cache.takeLarge();
+    big.append(input_.view());
+    input_.swap(big);
+    cache.give(std::move(big));
+}
+
+void TcpConnectionImpl::settleInput() {
+    EventManager* where = home();
+    if (where == nullptr) return;
+    BufferCache& cache = LoopAccess::impl(*where).buffers;
+    const std::size_t left = input_.readable();
+    if (left == 0 || state_ == TcpState::Disconnected) {
+        cache.give(std::move(input_)); // nothing is delivered after a close
+    } else if (left <= BufferCache::kSmallSize) {
+        // Part of a message: wait for the rest in a small buffer.
+        if (input_.capacity() < BufferCache::kReadSize) return;
+        Buffer small = cache.takeSmall();
+        small.append(input_.view());
+        input_.swap(small);
+        cache.give(std::move(small));
+    } else if (input_.capacity() / 4 > left + BufferCache::kReadSize) {
+        input_.shrink(); // left over from a much larger message
+    }
+}
+
+void TcpConnectionImpl::readSocket(const TcpConnectionPtr& guard, bool untilBlocked) {
     std::size_t total = 0;
     char extra[kExtraRead];
 
@@ -238,12 +326,13 @@ void TcpConnectionImpl::handleRead(bool untilBlocked) {
 void TcpConnectionImpl::scheduleRead() {
     if (readScheduled_ || home() == nullptr) return;
     readScheduled_ = true;
-    std::shared_ptr<TcpConnectionImpl> me = std::static_pointer_cast<TcpConnectionImpl>(self());
-    post([me] {
-        me->readScheduled_ = false;
-        me->redeliverBuffered();
-        me->handleRead(true); // the edge that announced this data is gone
-    });
+    postCall(&TcpConnectionImpl::runScheduledRead);
+}
+
+void TcpConnectionImpl::runScheduledRead() {
+    readScheduled_ = false;
+    redeliverBuffered();
+    handleRead(true); // the edge that announced this data is gone
 }
 
 // After resumeRead(): bytes the handler left in the input buffer (it paused
@@ -257,23 +346,28 @@ void TcpConnectionImpl::redeliverBuffered() {
     TcpConnectionPtr guard = self();
     TcpDataCallback& cb = dataCallback();
     if (cb) cb(guard, input_);
+    settleInput();
 }
 
 void TcpConnectionImpl::scheduleWriteComplete() {
     if (writeCompletePending_ || home() == nullptr) return;
     writeCompletePending_ = true; // at most one notification in flight
-    std::shared_ptr<TcpConnectionImpl> me = std::static_pointer_cast<TcpConnectionImpl>(self());
-    post([me] {
-        me->writeCompletePending_ = false;
-        if (me->state_ != TcpState::Connected || me->queued_ != 0) return; // handleWrite() reports it then
-        TcpConnectionCallback& cb = me->writeCompleteCallback();
-        if (cb) cb(me);
-    });
+    postCall(&TcpConnectionImpl::runWriteComplete);
+}
+
+void TcpConnectionImpl::runWriteComplete() {
+    writeCompletePending_ = false;
+    if (state_ != TcpState::Connected || queued_ != 0) return; // reported once the queue empties
+    TcpConnectionPtr guard = self();
+    TcpConnectionCallback& cb = writeCompleteCallback();
+    if (cb) cb(guard);
 }
 
 void TcpConnectionImpl::handlePeerShutdown() {
     peerShutdown_ = true;
     TcpConnectionPtr guard = self();
+    flushCorked(); // else the queue would wait for an uncork() that may never come
+    if (state_ == TcpState::Disconnected) return;
     TcpConnectionCallback& cb = peerShutdownCallback();
     if (cb) {
         cb(guard); // the user decides when to finish (TC-05)
@@ -298,29 +392,57 @@ std::error_code TcpConnectionImpl::sendParts(const ByteView* parts, std::size_t 
     for (std::size_t i = 0; i < count; ++i) total += parts[i].size();
     if (total == 0) return std::error_code();
 
+    if (corks_ != 0 && (queued_ == 0 || corkedOnly_) && total <= kCorkLimit && queued_ <= kCorkLimit - total) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!parts[i].empty()) enqueue(parts[i].data(), parts[i].size());
+        }
+        corkedOnly_ = true; // nothing was tried yet: uncork() writes it
+        return std::error_code();
+    }
+
+    std::error_code ec;
+    const std::size_t before = corkedOnly_ ? 0 : queued_; // bytes the socket has already refused
+    if (corkedOnly_ && !flush(&ec)) return ec;
+
+    if (before != 0 && options_.sendQueueLimit != 0 &&
+        (queued_ >= options_.sendQueueLimit || total > options_.sendQueueLimit - queued_)) {
+        // Dropping these bytes alone would corrupt the stream for a caller
+        // that does not check the result, so the connection goes (TC-12).
+        ec = make_error_code(error::send_queue_full);
+        PULSE_LOG(Warn, "tcp", "#%llu send queue limit reached with %llu bytes queued: closing",
+                  static_cast<unsigned long long>(id_), static_cast<unsigned long long>(queued_));
+        closeWithError(ec);
+        return ec;
+    }
+
     std::size_t written = 0;
     if (queued_ == 0) {
-        // Nothing queued: write straight from the caller's memory.
-        IoVec vecs[kMaxIov];
-        int n = 0;
-        for (std::size_t i = 0; i < count && n < static_cast<int>(kMaxIov); ++i) {
-            if (parts[i].empty()) continue;
-            setIoVec(vecs[n++], parts[i].data(), parts[i].size());
-        }
-        std::error_code ec;
-        const long w = writev(fd_, vecs, n, ec);
-        if (w < 0) {
-            if (!wouldBlock(ec)) {
+        // Nothing queued: write straight from the caller's memory, until
+        // everything is out or the socket is full. Stopping earlier would
+        // wait for a writable edge that never comes.
+        std::size_t next = 0;
+        while (written < total) {
+            IoVec vecs[kMaxIov];
+            int n = 0;
+            std::size_t offered = 0;
+            for (; next < count && n < static_cast<int>(kMaxIov); ++next) {
+                if (parts[next].empty()) continue;
+                setIoVec(vecs[n++], parts[next].data(), parts[next].size());
+                offered += parts[next].size();
+            }
+            const long w = writev(fd_, vecs, n, ec);
+            if (w < 0) {
+                if (wouldBlock(ec)) break;
                 closeWithError(ec);
                 return ec;
             }
-        } else {
-            written = static_cast<std::size_t>(w);
-            bytesSent_ += written;
+            written += static_cast<std::size_t>(w);
+            bytesSent_ += static_cast<std::size_t>(w);
             PULSE_LOG(Trace, "tcp", "#%llu wrote %llu of %llu bytes", static_cast<unsigned long long>(id_),
                       static_cast<unsigned long long>(written), static_cast<unsigned long long>(total));
-            if (idleTimer_) touch();
+            if (static_cast<std::size_t>(w) < offered) break; // socket buffer full
         }
+        if (written != 0 && idleTimer_) touch();
     }
     if (written == total) {
         // Never call back from inside send(): notify from the loop instead.
@@ -328,7 +450,6 @@ std::error_code TcpConnectionImpl::sendParts(const ByteView* parts, std::size_t 
         return std::error_code();
     }
 
-    const std::size_t before = queued_;
     if (owned != nullptr && count == 1 && queued_ == 0) {
         // Keep the caller's string: no copy (TC-03).
         output_.push_back(std::move(*owned));
@@ -355,23 +476,59 @@ std::error_code TcpConnectionImpl::sendParts(const ByteView* parts, std::size_t 
     return std::error_code();
 }
 
+// --- corking (PF-14) --------------------------------------------------------------
+//
+// While corked, small sends are collected in the queue without trying the
+// socket (corkedOnly_), so that uncork() writes them with one system call.
+// Everything that relies on "queued means the socket is full, a writable
+// event will follow" must deal with corkedOnly_ first.
+
+void TcpConnectionImpl::uncork() {
+    if (corks_ == 0) return;
+    --corks_;
+    if (corks_ == 0) flushCorked();
+}
+
+void TcpConnectionImpl::flushCorked() {
+    if (!corkedOnly_ || state_ == TcpState::Disconnected) return;
+    TcpConnectionPtr guard = self();
+    if (!flush()) return;
+    if (queued_ == 0) {
+        if (writeCompleteCallback()) scheduleWriteComplete();
+        if (shutdownRequested_) shutdownWrite();
+    } else if (queued_ >= options_.highWatermark && highWatermarkCallback()) {
+        highWatermarkCallback()(guard, queued_);
+    }
+}
+
+// Before closing: give the socket what send() accepted while corked, as it
+// would have had without corking. Never calls back.
+void TcpConnectionImpl::writeCorkedBeforeClose() {
+    if (!corkedOnly_ || fd_ == kInvalidHandle) return;
+    corkedOnly_ = false;
+    IoVec vecs[kMaxIov];
+    int n = 0;
+    for (std::deque<std::string>::iterator it = output_.begin(); it != output_.end() && n < static_cast<int>(kMaxIov);
+         ++it)
+        setIoVec(vecs[n++], it->data(), it->size());
+    std::error_code ec;
+    const long w = writev(fd_, vecs, n, ec);
+    if (w > 0) bytesSent_ += static_cast<std::size_t>(w);
+}
+
 void TcpConnectionImpl::enqueue(const unsigned char* data, std::size_t size) {
     if (!output_.empty() && output_.back().size() < kCoalesceLimit) {
         output_.back().append(reinterpret_cast<const char*>(data), size);
     } else {
-        if (!spare_.empty()) {
-            output_.push_back(std::move(spare_.back()));
-            spare_.pop_back();
-            output_.back().assign(reinterpret_cast<const char*>(data), size);
-        } else {
-            output_.push_back(std::string(reinterpret_cast<const char*>(data), size));
-        }
+        output_.push_back(LoopAccess::impl(*home()).buffers.takeChunk());
+        output_.back().assign(reinterpret_cast<const char*>(data), size);
         if (output_.size() == 1) frontOffset_ = 0;
     }
     queued_ += size;
 }
 
-bool TcpConnectionImpl::flush() {
+bool TcpConnectionImpl::flush(std::error_code* error) {
+    corkedOnly_ = false;
     while (queued_ != 0) {
         IoVec vecs[kMaxIov];
         int n = 0;
@@ -390,6 +547,7 @@ bool TcpConnectionImpl::flush() {
                 return true;
             }
             closeWithError(ec);
+            if (error) *error = ec;
             return false;
         }
         std::size_t done = static_cast<std::size_t>(w);
@@ -398,6 +556,7 @@ bool TcpConnectionImpl::flush() {
                   static_cast<unsigned long long>(done));
         queued_ -= done;
         if (idleTimer_) touch();
+        BufferCache& cache = LoopAccess::impl(*home()).buffers;
         while (done > 0) {
             std::string& front = output_.front();
             const std::size_t left = front.size() - frontOffset_;
@@ -407,10 +566,7 @@ bool TcpConnectionImpl::flush() {
             }
             done -= left;
             frontOffset_ = 0;
-            if (spare_.size() < kMaxSpare && front.capacity() <= 4 * kCoalesceLimit) {
-                front.clear();
-                spare_.push_back(std::move(front));
-            }
+            cache.giveChunk(front);
             output_.pop_front();
         }
         if (static_cast<std::size_t>(w) < offered) { // socket buffer full
@@ -452,6 +608,7 @@ void TcpConnectionImpl::releaseSocket() {
     output_.clear();
     queued_ = 0;
     frontOffset_ = 0;
+    corkedOnly_ = false;
 }
 
 void TcpConnectionImpl::closeWithError(std::error_code ec) {
@@ -475,6 +632,7 @@ void TcpConnectionImpl::closeWithError(std::error_code ec) {
 }
 
 void TcpConnectionImpl::closeSilently() {
+    writeCorkedBeforeClose();
     state_ = TcpState::Disconnected;
     releaseSocket();
 }
@@ -707,9 +865,18 @@ std::error_code TcpConnection::send(Buffer& data) {
 }
 
 void TcpConnection::sendFromAnyThread(std::string data) {
-    TcpConnectionPtr me = shared_from_this();
     // Routed: if the connection moves meanwhile, the send follows it.
-    impl(*this).post([me, data]() mutable { (void)me->send(std::move(data)); }); // errors reach onClose
+    impl(*this).postSend(std::move(data));
+}
+
+void TcpConnection::cork() {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
+    ++impl(*this).corks_;
+}
+
+void TcpConnection::uncork() {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
+    impl(*this).uncork();
 }
 
 std::size_t TcpConnection::bytesQueued() const noexcept {
@@ -723,7 +890,8 @@ void TcpConnection::shutdown() {
     if (c.state_ != TcpState::Connected && c.state_ != TcpState::Disconnecting) return;
     c.shutdownRequested_ = true;
     c.state_ = TcpState::Disconnecting;
-    if (c.queued_ == 0) c.shutdownWrite();
+    if (c.corkedOnly_) c.flushCorked();
+    else if (c.queued_ == 0) c.shutdownWrite();
 }
 
 void TcpConnection::close() {
@@ -732,6 +900,7 @@ void TcpConnection::close() {
     if (c.state_ == TcpState::Connecting) {
         c.failConnect(std::make_error_code(std::errc::operation_canceled));
     } else {
+        c.writeCorkedBeforeClose();
         c.closeWithError(std::error_code());
     }
 }
@@ -801,6 +970,11 @@ std::error_code TcpConnection::setReceiveBufferSize(int bytes) {
 void TcpConnection::setHighWatermark(std::size_t bytes) {
     PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
     impl(*this).options_.highWatermark = bytes;
+}
+
+void TcpConnection::setSendQueueLimit(std::size_t bytes) {
+    PULSE_ASSERT_OWNER_THREAD(impl(*this).home());
+    impl(*this).options_.sendQueueLimit = bytes;
 }
 
 void TcpConnection::setIdleTimeout(std::chrono::milliseconds timeout) {

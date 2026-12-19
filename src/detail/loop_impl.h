@@ -6,6 +6,7 @@
 #include "pulsenet/io_watcher.h"
 #include "pulsenet/timer.h"
 
+#include "detail/buffer_cache.h"
 #include "detail/clock.h"
 #include "detail/poller.h"
 #include "detail/task_queue.h"
@@ -69,12 +70,7 @@ struct EventManager::Impl {
     detail::TimerQueue timers;
     std::vector<detail::TimerQueue::Expired> expired;
 
-    // Cross-thread tasks (PF-04): producers push, then count, then raise
-    // wakePending; only the producer that raises it writes the wake-up.
-    detail::TaskQueue tasks;
-    std::atomic<std::size_t> pendingTasks;
-    std::atomic<bool> wakePending;
-    std::atomic<bool> stopRequested;
+    detail::BufferCache buffers; // shared by this loop's TCP connections (PF-08)
 
     bool running;     // inside run()
     bool inIteration; // inside runIteration()
@@ -85,6 +81,16 @@ struct EventManager::Impl {
     detail::LoopResource* resources;
 
     Function<void(std::exception_ptr)> exceptionHandler;
+
+    // Cross-thread tasks (PF-04): producers push, then count, then raise
+    // wakePending; only the producer that raises it writes the wake-up.
+    // Everything other threads write is kept together here, a cache line
+    // away from the loop's own data (PF-09).
+    detail::TaskQueue tasks;
+    std::atomic<std::size_t> pendingTasks;
+    std::atomic<bool> wakePending;
+    std::atomic<bool> stopRequested;
+    char pad[64];
 
     // One loop iteration: wait (until `limit` at most), then I/O, timers,
     // tasks (EM-09). Returns true if any callback ran.

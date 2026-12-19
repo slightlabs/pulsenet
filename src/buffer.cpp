@@ -12,13 +12,14 @@ const std::size_t Buffer::kPrepend;
 const std::size_t Buffer::npos;
 
 Buffer::Buffer(std::size_t initialSize)
-    : data_(new char[kPrepend + initialSize]), capacity_(kPrepend + initialSize), read_(kPrepend), write_(kPrepend) {}
+    : data_(new char[kPrepend + initialSize]), capacity_(kPrepend + initialSize), read_(kPrepend), write_(kPrepend),
+      scanned_(0), scanPattern_(0), scanLength_(0) {}
 
 Buffer::~Buffer() { delete[] data_; }
 
 Buffer::Buffer(const Buffer& other)
     : data_(new char[kPrepend + other.readable()]), capacity_(kPrepend + other.readable()), read_(kPrepend),
-      write_(kPrepend + other.readable()) {
+      write_(kPrepend + other.readable()), scanned_(0), scanPattern_(0), scanLength_(0) {
     if (other.readable() != 0) std::memcpy(data_ + kPrepend, other.peek(), other.readable());
 }
 
@@ -31,9 +32,10 @@ Buffer& Buffer::operator=(const Buffer& other) {
 }
 
 Buffer::Buffer(Buffer&& other) noexcept
-    : data_(other.data_), capacity_(other.capacity_), read_(other.read_), write_(other.write_) {
+    : data_(other.data_), capacity_(other.capacity_), read_(other.read_), write_(other.write_),
+      scanned_(other.scanned_), scanPattern_(other.scanPattern_), scanLength_(other.scanLength_) {
     other.data_ = nullptr;
-    other.capacity_ = other.read_ = other.write_ = 0;
+    other.capacity_ = other.read_ = other.write_ = other.scanned_ = 0;
 }
 
 Buffer& Buffer::operator=(Buffer&& other) noexcept {
@@ -43,8 +45,11 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
         capacity_ = other.capacity_;
         read_ = other.read_;
         write_ = other.write_;
+        scanned_ = other.scanned_;
+        scanPattern_ = other.scanPattern_;
+        scanLength_ = other.scanLength_;
         other.data_ = nullptr;
-        other.capacity_ = other.read_ = other.write_ = 0;
+        other.capacity_ = other.read_ = other.write_ = other.scanned_ = 0;
     }
     return *this;
 }
@@ -54,6 +59,9 @@ void Buffer::swap(Buffer& other) noexcept {
     std::swap(capacity_, other.capacity_);
     std::swap(read_, other.read_);
     std::swap(write_, other.write_);
+    std::swap(scanned_, other.scanned_);
+    std::swap(scanPattern_, other.scanPattern_);
+    std::swap(scanLength_, other.scanLength_);
 }
 
 void Buffer::retrieve(std::size_t n) noexcept {
@@ -61,6 +69,7 @@ void Buffer::retrieve(std::size_t n) noexcept {
         retrieveAll();
     } else {
         read_ += n;
+        scanned_ = 0;
     }
 }
 
@@ -79,6 +88,25 @@ std::size_t Buffer::find(ByteView pattern, std::size_t from) const noexcept {
     const char* p = std::search(begin + from, begin + len, reinterpret_cast<const char*>(pattern.data()),
                                 reinterpret_cast<const char*>(pattern.data()) + pattern.size());
     return p == begin + len ? npos : static_cast<std::size_t>(p - begin);
+}
+
+std::size_t Buffer::findNext(ByteView pattern) noexcept {
+    const std::size_t size = pattern.size();
+    if (size == 0 || size > sizeof scanPattern_) return find(pattern);
+    std::uint64_t key = 0;
+    std::memcpy(&key, pattern.data(), size);
+    if (size != scanLength_ || key != scanPattern_) {
+        scanPattern_ = key;
+        scanLength_ = size;
+        scanned_ = 0;
+    }
+    const std::size_t at = find(pattern, scanned_);
+    if (at != npos) {
+        scanned_ = at;
+    } else if (readable() >= size) {
+        scanned_ = readable() - size + 1; // the pattern may still start in the last size - 1 bytes
+    }
+    return at;
 }
 
 namespace {
@@ -153,6 +181,7 @@ void Buffer::appendUInt64(std::uint64_t v) {
 bool Buffer::prepend(const void* data, std::size_t size) noexcept {
     if (size > prependable()) return false;
     read_ -= size;
+    scanned_ = 0;
     std::memcpy(data_ + read_, data, size);
     return true;
 }
@@ -163,6 +192,7 @@ void Buffer::ensureWritable(std::size_t n) {
 }
 
 void Buffer::unwrite(std::size_t n) noexcept {
+    scanned_ = 0;
     if (n >= readable()) {
         write_ = read_;
     } else {

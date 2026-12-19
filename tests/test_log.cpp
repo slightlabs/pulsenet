@@ -10,6 +10,7 @@
 #include "test_util.h"
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -259,4 +260,51 @@ TEST_CASE("replacing the sink while other threads log") {
     stop = true;
     for (std::size_t i = 0; i < loggers.size(); ++i) loggers[i].join();
     pulse::setLogSink(pulse::LogSink());
+}
+
+TEST_CASE("asyncLogSink: a blocked sink holds up its own thread only") {
+    struct Shared {
+        std::mutex gate;
+        std::mutex mutex;
+        std::vector<std::string> lines;
+        std::atomic<int> entered{0};
+    };
+    std::shared_ptr<Shared> shared = std::make_shared<Shared>();
+    pulse::LogSink inner = [shared](const pulse::LogRecord& r) {
+        ++shared->entered;
+        std::lock_guard<std::mutex> blocked(shared->gate);
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        shared->lines.push_back(std::string(r.component) + ": " + std::string(r.message, r.length));
+    };
+    shared->gate.lock(); // the sink cannot finish a record
+    pulse::setLogSink(pulse::asyncLogSink(std::move(inner), 10), pulse::LogLevel::Info);
+    pulse::logf(pulse::LogLevel::Info, "test", "first");
+    while (shared->entered.load() == 0) std::this_thread::yield(); // the thread is now stuck in the sink
+    for (int i = 0; i < 100; ++i) pulse::logf(pulse::LogLevel::Info, "test", "line %d", i); // returns all the same
+    {
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        CHECK(shared->lines.empty());
+    }
+    shared->gate.unlock();
+    pulse::setLogSink(pulse::LogSink()); // waits for what is queued
+
+    // The first, the 10 that fitted, and a note in place of the other 90.
+    REQUIRE(shared->lines.size() == 12);
+    CHECK(shared->lines[0] == "test: first");
+    CHECK(shared->lines[1] == "test: line 0");
+    CHECK(shared->lines[10] == "test: line 9");
+    CHECK(shared->lines[11].find("90 records dropped") != std::string::npos);
+}
+
+TEST_CASE("asyncLogSink: the wrapped sink may replace the sink") {
+    std::shared_ptr<std::atomic<int>> calls = std::make_shared<std::atomic<int>>(0);
+    pulse::setLogSink(pulse::asyncLogSink([calls](const pulse::LogRecord&) {
+                          pulse::setLogSink(pulse::LogSink());
+                          ++*calls;
+                      }),
+                      pulse::LogLevel::Info);
+    pulse::logf(pulse::LogLevel::Info, "test", "once");
+    for (int i = 0; i < 500 && calls->load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(calls->load() == 1);
+    CHECK_FALSE(pulse::asyncLogSink(pulse::LogSink()));
 }

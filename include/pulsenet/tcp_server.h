@@ -26,6 +26,10 @@ namespace pulse {
 class EventManager;
 class EventLoopThreadPool;
 
+namespace detail {
+struct TcpServerAccess; // library-internal test seam
+}
+
 struct TcpServerOptions {
     TcpServerOptions()
         : reuseAddress(true), reusePort(false), backlog(1024), v6Only(-1), maxConnections(0), maxAcceptsPerEvent(64) {}
@@ -62,7 +66,8 @@ public:
     PULSE_API void onHighWatermark(TcpHighWatermarkCallback cb);
     PULSE_API void onPeerShutdown(TcpConnectionCallback cb);
     PULSE_API void onClose(TcpCloseCallback cb);
-    // accept() failures, including running out of descriptors (TS-05).
+    // accept() failures. Accepting resumes by itself (TS-10). Running out of
+    // descriptors (TS-05) is reported at most once a second.
     PULSE_API void onAcceptError(ErrorCallback cb);
 
     // Hand accepted connections to `pool`'s loops, round robin (TS-07).
@@ -89,6 +94,7 @@ public:
     struct Impl;
 
 private:
+    friend struct detail::TcpServerAccess;
     Impl* impl_;
 };
 

@@ -49,11 +49,12 @@ struct TcpKeepAlive {
 // Per-connection settings, used by TcpServer and TcpClient.
 struct TcpConnectionOptions {
     TcpConnectionOptions()
-        : noDelay(true), highWatermark(64u * 1024 * 1024), maxReadPerEvent(256u * 1024), idleTimeout(0),
-          sendBufferSize(0), receiveBufferSize(0) {}
+        : noDelay(true), highWatermark(64u * 1024 * 1024), sendQueueLimit(256u * 1024 * 1024),
+          maxReadPerEvent(256u * 1024), idleTimeout(0), sendBufferSize(0), receiveBufferSize(0) {}
 
     bool noDelay;                          // TCP_NODELAY, on by default (TC-06)
     std::size_t highWatermark;             // onHighWatermark threshold for queued bytes (TC-01)
+    std::size_t sendQueueLimit;            // most bytes queued before the connection is closed; 0 = no limit (TC-12)
     std::size_t maxReadPerEvent;           // bytes read per readiness event before yielding (EM-11)
     std::chrono::milliseconds idleTimeout; // close after this long without traffic; 0 = never (TC-08)
     int sendBufferSize;                    // SO_SNDBUF, set before the handshake; 0 = OS default
@@ -84,6 +85,12 @@ public:
     // --- sending (TC-02, TC-03) -----------------------------------------------------
     // Never blocks: writes what the socket takes now and queues the rest,
     // which is flushed as the socket becomes writable.
+    //
+    // If the peer reads too slowly and a send would take the queue over
+    // TcpConnectionOptions::sendQueueLimit, the connection closes with
+    // pulse::error::send_queue_full (TC-12): a stream cannot lose bytes and
+    // go on. Use onHighWatermark to act earlier. A send that finds the queue
+    // empty is always accepted, whatever its size.
     PULSE_API std::error_code send(ByteView data);
     // Takes ownership of the bytes: queued without a copy.
     PULSE_API std::error_code send(std::string&& data);
@@ -93,6 +100,13 @@ public:
     PULSE_API std::error_code send(Buffer& data);
     // Any thread: copies `data` and sends it on the loop thread (CC-02).
     PULSE_API void sendFromAnyThread(std::string data);
+
+    // Between cork() and uncork(), small sends are collected and written
+    // together, with one system call (PF-14). Use it around several sends
+    // in a row; framed() does so by itself while it delivers several frames
+    // at once. Calls nest. Data over 64 KiB is written without waiting.
+    PULSE_API void cork();
+    PULSE_API void uncork();
 
     // Bytes queued and not yet accepted by the socket.
     PULSE_API std::size_t bytesQueued() const noexcept;
@@ -121,6 +135,7 @@ public:
     PULSE_API std::error_code setSendBufferSize(int bytes);
     PULSE_API std::error_code setReceiveBufferSize(int bytes);
     PULSE_API void setHighWatermark(std::size_t bytes);
+    PULSE_API void setSendQueueLimit(std::size_t bytes); // 0 = no limit
     // Close with pulse::error::idle_timeout after `timeout` without traffic
     // in either direction; zero turns it off.
     PULSE_API void setIdleTimeout(std::chrono::milliseconds timeout);

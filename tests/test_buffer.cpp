@@ -2,6 +2,7 @@
 
 #include "pulsenet/buffer.h"
 
+#include <cstring>
 #include <string>
 #include <utility>
 
@@ -117,4 +118,48 @@ TEST_CASE("Buffer self-assignment and assignment over existing data") {
     b = std::move(a); // move over data
     CHECK(b.retrieveAllAsString() == "gamma");
     CHECK(a.readable() == 0);
+}
+
+TEST_CASE("findNext agrees with find however the bytes arrive, and skips what it searched") {
+    const char* patterns[] = {"\n", "\r\n", "aab", "abababab", "123456789"}; // the last is too long to remember
+    for (std::size_t k = 0; k < 5; ++k) {
+        const pulse::ByteView pattern(patterns[k], std::strlen(patterns[k]));
+        unsigned seed = 12345u + static_cast<unsigned>(k);
+        pulse::Buffer b(16);
+        for (int step = 0; step < 5000; ++step) {
+            seed = seed * 1103515245u + 12345u;
+            const unsigned r = (seed >> 16) % 100;
+            if (r < 70) {
+                const char alphabet[] = "aabb\r\n";
+                b.append(&alphabet[(seed >> 8) % 6], 1);
+            } else if (r < 85) {
+                b.append(patterns[k], 1 + (seed >> 8) % pattern.size());
+            } else if (r < 92) {
+                b.retrieve((seed >> 8) % 5);
+            } else if (r < 94) {
+                b.unwrite((seed >> 8) % 3);
+            } else if (r < 96) {
+                (void)b.prepend("a", 1);
+            } else if (r < 97) {
+                pulse::Buffer moved(std::move(b));
+                b = std::move(moved);
+            } else if (r < 98) {
+                (void)b.findNext(pulse::ByteView("b", 1)); // another pattern in between
+            }
+            const std::size_t expected = b.find(pattern);
+            REQUIRE(b.findNext(pattern) == expected);
+            if (expected != pulse::Buffer::npos && r % 2 == 0) b.retrieve(expected + pattern.size());
+        }
+    }
+}
+
+TEST_CASE("a moved-from Buffer can be cleared and reused") {
+    pulse::Buffer a;
+    a.append("abc", 3);
+    pulse::Buffer b(std::move(a));
+    a.retrieveAll(); // NOLINT(bugprone-use-after-move): that is the point
+    CHECK(a.writable() == 0);
+    a.append("xyz", 3);
+    CHECK(a.retrieveAllAsString() == "xyz");
+    CHECK(b.retrieveAllAsString() == "abc");
 }

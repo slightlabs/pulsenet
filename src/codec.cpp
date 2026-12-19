@@ -137,7 +137,7 @@ DelimiterCodec DelimiterCodec::lines(std::size_t maxLineSize, bool crlf) {
 bool DelimiterCodec::next(Buffer& in, ByteView& frame, std::error_code& ec) const {
     ec.clear();
     const std::string& d = options_.delimiter;
-    const std::size_t at = in.find(ByteView(d));
+    const std::size_t at = in.findNext(ByteView(d)); // does not rescan what an earlier call searched
     if (at == Buffer::npos) {
         // No delimiter yet: fail once the frame can no longer fit.
         if (in.readable() > options_.maxFrameSize + d.size() - 1) ec = frameError(error::frame_too_large);

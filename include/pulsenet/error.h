@@ -28,7 +28,7 @@ enum class error {
     not_connected,        // send() outside the Connected state
     message_truncated,    // datagram larger than the receive buffer (UD-06)
     connect_timeout,      // TcpClient connect timeout expired (TL-02)
-    send_queue_full,      // UDP send queue limit reached (UD-03)
+    send_queue_full,      // send queue limit reached (UD-03, TC-12)
     no_event_manager,     // the handle's EventManager has been destroyed
     already_started,      // start() on a handle that is already active
     loop_destroyed,       // closed because its EventManager was destroyed (CC-11)

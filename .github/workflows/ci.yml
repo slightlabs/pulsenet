@@ -111,7 +111,7 @@ jobs:
         run: |
           make -j4 test examples bench-build TOOLCHAIN=msvc CXXSTD=${{ matrix.std }} BUILD=${{ matrix.build }} DOCTEST_INCLUDE="$(cygpath -m "$PWD/third_party")" \
             MSVC_LINK="$(cygpath -u "$MSVC_LINK")" MSVC_LIB="$(cygpath -u "$MSVC_LIB")"
-      - name: Check that the debug heap catches a leak
+      - name: Check that the debug heap catches a leak, and only a leak
         if: matrix.build == 'debug'
         shell: msys2 {0}
         run: |
@@ -122,6 +122,16 @@ jobs:
           cat leak.txt
           if [ "$status" != 99 ]; then echo "a deliberate leak went unreported (exit $status)"; exit 1; fi
           grep -q "debug heap: memory still allocated at exit" leak.txt
+          # A thread alive at exit leaves doctest's thread_local vectors behind: not a leak...
+          exe=build/windows-msvc-${{ matrix.std }}-debug/bin/pulse_tests.exe
+          PULSE_TEST_IDLE_THREAD=1 $exe -tc="version*" > idle.txt 2>&1 || { cat idle.txt; exit 1; }
+          cat idle.txt
+          grep -q "only thread_local vectors of threads still alive" idle.txt
+          # ...and does not hide one.
+          if PULSE_TEST_IDLE_THREAD=1 PULSE_TEST_DELIBERATE_LEAK=1 $exe -tc="version*" > both.txt 2>&1; then
+            cat both.txt; echo "an idle thread hid a deliberate leak"; exit 1
+          fi
+          grep -q "debug heap: memory still allocated at exit" both.txt
 
   windows-msvc2015:
     # The oldest MSVC the spec names (NF-02): Visual Studio 2015's v140

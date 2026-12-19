@@ -184,3 +184,30 @@ TEST_CASE("many producers: every post() runs exactly once (PF-04)") {
     CHECK(count == kThreads * kPerThread);
     CHECK(sum == n * (n - 1) / 2);
 }
+
+TEST_CASE("tasks posted by the loop and by other threads keep their order (EM-05)") {
+    pulse::EventManager loop;
+    std::vector<int> local;
+    std::vector<int> remote;
+    int next = 0;
+    // Enough rounds to reuse queue nodes freed by both kinds of push.
+    std::thread other([&] {
+        for (int i = 0; i < 5000; ++i) loop.post([&remote, i] { remote.push_back(i); });
+    });
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    while ((local.size() < 5000 || remote.size() < 5000) &&
+           std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
+        for (int i = 0; i < 7 && next < 5000; ++i, ++next) {
+            const int n = next;
+            loop.post([&local, n] { local.push_back(n); });
+        }
+        loop.runOnce(std::chrono::milliseconds(1));
+    }
+    other.join();
+    REQUIRE(local.size() == 5000);
+    REQUIRE(remote.size() == 5000);
+    bool ordered = true;
+    for (int i = 0; i < 5000; ++i)
+        ordered = ordered && local[static_cast<std::size_t>(i)] == i && remote[static_cast<std::size_t>(i)] == i;
+    CHECK(ordered);
+}

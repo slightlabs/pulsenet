@@ -36,8 +36,8 @@ EventManager::Impl::Impl(EventManager* owner_, const EventManagerOptions& option
     : owner(owner_), options(options_), threadId(std::this_thread::get_id()),
       events(static_cast<std::size_t>(options_.maxEventsPerWait > 0 ? options_.maxEventsPerWait : 1)),
       dispatchEvents(nullptr), dispatchCount(0), dispatchIndex(0), currentWatcher(nullptr),
-      currentWatcherDestroyed(false), pendingTasks(0), wakePending(false), stopRequested(false), running(false),
-      inIteration(false), watchers(nullptr), activeWatchers(0), ownedTimers(nullptr), resources(nullptr) {}
+      currentWatcherDestroyed(false), running(false), inIteration(false), watchers(nullptr), activeWatchers(0),
+      ownedTimers(nullptr), resources(nullptr), pendingTasks(0), wakePending(false), stopRequested(false), pad() {}
 
 bool EventManager::Impl::runIteration(detail::Nanos limit) {
     assert(!inIteration && "EventManager: run() or runOnce() called from inside a callback");
@@ -357,10 +357,14 @@ void EventManager::stop() noexcept {
 void EventManager::post(Task task) {
     if (!task) return;
     Impl& im = *impl_;
+    if (std::this_thread::get_id() == im.threadId) {
+        // The loop thread checks pendingTasks before it blocks: no wake-up needed.
+        im.tasks.pushLocal(std::move(task));
+        im.pendingTasks.fetch_add(1, std::memory_order_seq_cst);
+        return;
+    }
     im.tasks.push(std::move(task));
     im.pendingTasks.fetch_add(1, std::memory_order_seq_cst);
-    // The loop thread checks pendingTasks before it blocks: no wake-up needed.
-    if (std::this_thread::get_id() == im.threadId) return;
     if (!im.wakePending.exchange(true, std::memory_order_seq_cst)) im.poller->wakeup();
 }
 

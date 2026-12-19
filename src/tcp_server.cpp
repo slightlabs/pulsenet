@@ -6,6 +6,7 @@
 #include "detail/thread_check.h"
 #include "detail/log.h"
 #include "detail/tcp_impl.h"
+#include "detail/tcp_testing.h"
 
 #include <atomic>
 #include <mutex>
@@ -59,6 +60,10 @@ struct HandOff : detail::TcpOwner {
     }
 };
 
+const int kFirstRetryMs = 10; // after a failed accept() (TS-10)
+const int kMaxRetryMs = 1000;
+const detail::Nanos kExhaustedReportInterval = 1000000000; // one report a second while out of descriptors
+
 // An accepted descriptor on its way to another loop: closed if the task
 // never runs (its loop was destroyed first).
 struct PendingSocket {
@@ -84,7 +89,8 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     Impl(EventManager& eventManager, const Endpoint& listenOn, const TcpServerOptions& serverOptions)
         : loop(&eventManager), endpoint(listenOn), options(serverOptions),
           handlers(std::make_shared<detail::TcpHandlers>()), listenFd(kInvalidHandle), watcher(eventManager),
-          acceptLater(eventManager), reserveFd(-1), pool(nullptr), handOff(std::make_shared<HandOff>()) {
+          acceptLater(eventManager), retryDelayMs(kFirstRetryMs), lastExhaustedReport(0), failAccepts(0),
+          failAcceptError(0), reserveFd(-1), pool(nullptr), handOff(std::make_shared<HandOff>()) {
         handOff->server = this;
         handOff->base = &eventManager;
         detail::LoopAccess::impl(eventManager).linkResource(this);
@@ -105,8 +111,12 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
 
     NativeHandle listenFd;
     IoWatcher watcher;
-    Timer acceptLater; // resumes accepting after maxAcceptsPerEvent (TS-04)
-    int reserveFd;     // spare descriptor for the EMFILE technique (TS-05)
+    Timer acceptLater;                 // resumes accepting after maxAcceptsPerEvent (TS-04) or an error (TS-10)
+    int retryDelayMs;                  // wait after the next failed accept(); doubles up to kMaxRetryMs
+    detail::Nanos lastExhaustedReport; // when running out of descriptors was last reported; 0: never
+    int failAccepts;                   // test seam: accept() calls left to fail...
+    int failAcceptError;               // ...with this error
+    int reserveFd;                     // spare descriptor for the EMFILE technique (TS-05)
     std::unordered_map<std::uint64_t, TcpConnectionPtr> connections;
     detail::AliveFlag alive;
     EventLoopThreadPool* pool;
@@ -118,6 +128,8 @@ struct TcpServer::Impl : detail::TcpOwner, detail::LoopResource {
     void handleAccept();
     void newConnection(NativeHandle fd, const Endpoint& peer);
     void reportError(std::error_code ec);
+    void reportExhausted(std::error_code ec);
+    void retryAccept();
     int recoverFromFdExhaustion();
     void detachConnections();
     void handOffTo(EventManager& target, NativeHandle fd);
@@ -228,19 +240,26 @@ void TcpServer::Impl::stopListening() {
 
 void TcpServer::Impl::handleAccept() {
     detail::AliveGuard guard(alive);
-    std::size_t accepted = 0;
+    std::size_t attempts = 0; // failures count too, so a flood cannot hold the loop here
     while (listenFd != kInvalidHandle) {
-        if (options.maxAcceptsPerEvent != 0 && accepted >= options.maxAcceptsPerEvent) {
+        if (options.maxAcceptsPerEvent != 0 && attempts >= options.maxAcceptsPerEvent) {
             // Yield to other handles; resume in this iteration's timer phase.
             acceptLater.startAfter(std::chrono::nanoseconds(0), [this] { handleAccept(); });
             return;
         }
+        ++attempts;
         std::error_code ec;
         Endpoint peer;
         // The peer's address is only needed up front by a loop selector.
-        NativeHandle fd = detail::acceptSocket(listenFd, selector ? &peer : nullptr, ec);
+        NativeHandle fd = kInvalidHandle;
+        if (failAccepts > 0) {
+            --failAccepts;
+            ec = std::error_code(failAcceptError, std::system_category());
+        } else {
+            fd = detail::acceptSocket(listenFd, selector ? &peer : nullptr, ec);
+        }
         if (fd != kInvalidHandle) {
-            ++accepted;
+            retryDelayMs = kFirstRetryMs;
             newConnection(fd, peer);
             if (!guard.alive) return;
             continue;
@@ -251,23 +270,44 @@ void TcpServer::Impl::handleAccept() {
         }
 #if defined(PULSE_PLATFORM_POSIX)
         if (ec.value() == EMFILE || ec.value() == ENFILE) {
-            reportError(ec);
+            reportExhausted(ec);
             if (!guard.alive) return;
+            if (listenFd == kInvalidHandle) return;
             const int recovered = recoverFromFdExhaustion();
             if (recovered > 0) continue;
             // The backlog is empty: wait for the next connection. Without the
             // rearm, backends that suspend a reported direction (poll, AFD)
             // would never report the listener again.
             if (recovered == 0) watcher.rearm(IoEvents::Readable);
+            else retryAccept(); // the pending connection is still there
             return;
         }
         if (ec.value() == ECONNABORTED || ec.value() == EPROTO || ec.value() == EINTR) continue;
 #else
         if (ec.value() == WSAECONNRESET) continue;
 #endif
+        // ENOBUFS, ENOMEM, a network error of the pending connection...: the
+        // backlog may hold connections no further event will announce.
         reportError(ec);
+        if (guard.alive) retryAccept();
         return;
     }
+}
+
+// TS-10: try again after a delay instead of waiting for an event.
+void TcpServer::Impl::retryAccept() {
+    if (listenFd == kInvalidHandle) return; // stopped from the error callback
+    acceptLater.startAfter(std::chrono::milliseconds(retryDelayMs), [this] { handleAccept(); });
+    retryDelayMs = retryDelayMs * 2 < kMaxRetryMs ? retryDelayMs * 2 : kMaxRetryMs;
+}
+
+// Each connection refused for want of a descriptor fails once: under load,
+// reporting every one would cost more than refusing it.
+void TcpServer::Impl::reportExhausted(std::error_code ec) {
+    const detail::Nanos now = detail::nowNs();
+    if (lastExhaustedReport != 0 && now - lastExhaustedReport < kExhaustedReportInterval) return;
+    lastExhaustedReport = now;
+    reportError(ec);
 }
 
 // TS-05: free the reserve descriptor, accept the pending connection and close
@@ -430,6 +470,11 @@ void TcpServer::Impl::detachConnections() {
 
 TcpServer::TcpServer(EventManager& loop, const Endpoint& listenOn, const TcpServerOptions& options)
     : impl_(new Impl(loop, listenOn, options)) {}
+
+void detail::TcpServerAccess::failAccepts(TcpServer& server, int count, int error) {
+    server.impl_->failAccepts = count;
+    server.impl_->failAcceptError = error;
+}
 
 TcpServer::~TcpServer() { delete impl_; }
 
